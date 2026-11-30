@@ -68,6 +68,7 @@ RE_DIALOG = re.compile(r"co-?host|Co-?Gastgeber", re.I)
 RE_EINKUENFTE_ANZEIGEN = re.compile(r"^\s*(?:Einkünfte\s+anzeigen|View\s+earnings|Show\s+earnings)\s*$", re.I)
 RE_AUSGEZAHLT = re.compile(r"^\s*(?:Ausgezahlt|Paid)\s*$", re.I)
 RE_MEHR = re.compile(r"^\s*(?:Mehr\s+anzeigen|Weitere\s+anzeigen|Mehr\s+laden|Show\s+more|Load\s+more)\s*$", re.I)
+RE_SCHLIESSEN = re.compile(r"^\s*(?:Schließen|Close|Nicht jetzt|Not now|Später|Later)\s*$", re.I)
 RE_DETAILS = re.compile(r"^\s*(?:Details(?:\s+anzeigen)?|View\s+details|Show\s+details)\s*$", re.I)
 RE_MWST = re.compile(r"Mehrwertsteuerrechnung|MwSt\.?-?Rechnung|VAT\s+invoice", re.I)
 RE_BETRAG = re.compile(r"^\s*-?(?:€\s?)?\d{1,3}(?:[.\s ]?\d{3})*(?:,\d{2})?\s?€?\s*$|^\s*-?€\s?\d[\d,.]*\s*$")
@@ -153,16 +154,36 @@ def datum_lesen(text: str) -> date | None:
     return None
 
 
-def bestaetigung_erkannt(url: str, text: str) -> bool:
+#: Überschriften, die immer eine Code-Abfrage bedeuten — auch mitten in „Ausgezahlt“ (so am echten Konto
+#: gesehen: nach einer Pause fragt Airbnb dort in der Seite selbst, ohne Adresse /airlock).
+BESTAETIGUNG_UEBERSCHRIFTEN = re.compile(
+    r"Zwei-Faktor|bestätige deine Identität|Two-factor|Confirm it['’]s you|Verify your identity|"
+    r"Gib (?:den Code|deine PIN) ein|Enter (?:the code|your PIN)", re.I)
+
+
+def bestaetigung_erkannt(url: str, text: str, ueberschriften: list[str] | tuple[str, ...] = ()) -> bool:
     """Fragt Airbnb gerade nach einem Code oder einer PIN?"""
     pfad = (url or "").lower().split("?")[0]
     if any(a in pfad for a in BESTAETIGUNG_ADRESSEN):
+        return True
+    if any(BESTAETIGUNG_UEBERSCHRIFTEN.search(u or "") for u in ueberschriften):
         return True
     klein = " ".join((text or "").lower().split())
     # Nur, wenn die Seite weder Einkünfte noch eine Buchung zeigt (dort könnte „PIN“ oder „Code“ stehen).
     if re.search(r"\b(ausgezahlt|anstehend|paid|upcoming)\b", klein) or RE_BUCHUNGSCODE.search(text or ""):
         return False
     return any(t in klein for t in BESTAETIGUNG_TEXTE)
+
+
+def buchungscode_finden(text: str) -> str:
+    """Buchungscode (HM…) im Text. In den Auszahlungsdetails schreibt Airbnb ihn mit Leerzeichen zwischen
+    den Zeichen („H M A B …“) — auch das wird erkannt."""
+    m = RE_BUCHUNGSCODE.search(text or "")
+    if m:
+        return m.group(1)
+    zusammen = re.sub(r"(?<=\b[A-Z0-9]) (?=[A-Z0-9]\b)", "", text or "")
+    m = RE_BUCHUNGSCODE.search(zusammen)
+    return m.group(1) if m else ""
 
 
 def name_aus_ueberschrift(text: str) -> str:
@@ -187,6 +208,41 @@ class Auszahlung:
     nummer: int  # Position in der Liste (0 = oben)
     datum: date | None
     anzahl: int | None  # so viele Buchungen nennt die Zeile
+
+
+RE_TAG_MONAT = re.compile(r"\b(\d{1,2})\.\s*([A-Za-zÄÖÜäöü]{3,})\.?")
+
+
+def tag_monat(text: str) -> tuple[int, int] | None:
+    """Erstes „14. Nov.“ / „3. Juli“ im Text (ohne Jahr) → (Tag, Monat)."""
+    for m in RE_TAG_MONAT.finditer(text or ""):
+        monat = MONATSKUERZEL.get(m.group(2)[:3].lower())
+        if monat and 1 <= int(m.group(1)) <= 31:
+            return int(m.group(1)), monat
+    return None
+
+
+def auszahlungen_lesen(texte: list[str], heute: date | None = None) -> list[Auszahlung]:
+    """Liest die Zeilen unter „Ausgezahlt“. Airbnb zeigt dort das Datum ohne Jahr („14. Nov.“), neueste
+    oben: Das Jahr ergibt sich aus heute und springt zurück, sobald der Monat nach unten größer wird."""
+    heute = heute or date.today()
+    jahr, vorher = heute.year, None
+    liste: list[Auszahlung] = []
+    for i, text in enumerate(texte):
+        auszahlung = auszahlung_lesen(i, text)
+        if auszahlung.datum is not None:
+            jahr, vorher = auszahlung.datum.year, auszahlung.datum.month
+        elif (tm := tag_monat(text)) is not None:
+            tag, monat = tm
+            if (vorher is None and monat > heute.month) or (vorher is not None and monat > vorher):
+                jahr -= 1
+            vorher = monat
+            try:
+                auszahlung.datum = date(jahr, monat, tag)
+            except ValueError:
+                auszahlung.datum = None
+        liste.append(auszahlung)
+    return liste
 
 
 def auszahlung_lesen(nummer: int, text: str) -> Auszahlung:
@@ -240,13 +296,29 @@ _RADIOS_JS = """d => [...d.querySelectorAll('input[type=radio], [role=radio]')].
   return [(name || '').split('\\n').map(t => t.trim()).filter(Boolean)[0] || '', an];
 })"""
 
-_ZEILEN_JS = r"""() => {
-  const kandidaten = [...document.querySelectorAll('[role=row], tr, li, a[href]')]
-    .filter(e => /20\d\d/.test(e.innerText || '') && /\d[,.]\d\d/.test(e.innerText || ''))
-    .filter(e => !e.querySelector('[role=row], tr'));
-  // Nur die innersten Zeilen, keine doppelt (li in a usw.)
-  return kandidaten.filter(e => !kandidaten.some(a => a !== e && e.contains(a)))
-    .map(e => (e.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 300));
+# Zeilen unter „Ausgezahlt“. Am echten Konto: div[role=row] mit einem Knopf „Show details. Gesendet, 14. Nov.,
+# <Betrag>“, ohne Jahr. Sonst (ältere Bauart) Tabellen-/Listenzeilen mit Jahr und Betrag.
+_ZEILEN_FINDEN = r"""
+  const datum = /\d{1,2}\.\s*[A-Za-zÄÖÜäöü]{3,}|20\d\d/;
+  let zeilen = [...document.querySelectorAll('[role=row]')]
+    .filter(e => e.querySelector('button, a[href], [role=button], [role=link]'))
+    .filter(e => datum.test(e.innerText || '') && /\d[,.]\d\d/.test(e.innerText || ''))
+    .filter(e => !e.querySelector('[role=row]'));
+  if (!zeilen.length) {
+    const k = [...document.querySelectorAll('tr, li, a[href]')]
+      .filter(e => /20\d\d/.test(e.innerText || '') && /\d[,.]\d\d/.test(e.innerText || ''))
+      .filter(e => !e.querySelector('[role=row], tr'));
+    zeilen = k.filter(e => !k.some(a => a !== e && e.contains(a)));
+  }
+"""
+_ZEILEN_JS = "() => {" + _ZEILEN_FINDEN + r"""
+  return zeilen.map(e => (e.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 300));
+}"""
+_ZEILE_KLICKEN_JS = "n => {" + _ZEILEN_FINDEN + """
+  const z = zeilen[n]; if (!z) return false;
+  const ziele = [...z.querySelectorAll('a[href], button, [role=button], [role=link]')];
+  (ziele[ziele.length - 1] || z).click();
+  return true;
 }"""
 
 
@@ -298,17 +370,18 @@ class CoHostAbruf:
         """Im sichtbaren Fenster auf den Code warten. True, wenn danach keine Bestätigung mehr offen ist."""
         with contextlib.suppress(Exception):  # nur Komfort
             seite.bring_to_front()
-        # Die Frage kann auch in einem anderen Tab gekommen sein (Rechnung): hier „Einkünfte“ öffnen,
-        # dann fragt Airbnb im sichtbaren Tab.
-        with contextlib.suppress(Exception):  # die Prüfung unten entscheidet
-            _airbnb._aufrufen(seite, self.quelle._adresse() + EINKUENFTE_PFAD)
-            _ruhe(seite, 1500)
-
         def fertig(s) -> bool:
             return not _airbnb._ist_anmeldeseite(s.url) and not self._bestaetigung(s)
 
+        # Steht die Frage in diesem Tab (/airlock oder mitten in „Ausgezahlt“), hier bleiben — ein Neuladen
+        # von „Einkünfte“ würde sie verstecken. Sonst kam sie in einem anderen Tab (Rechnung): hier
+        # „Einkünfte“ öffnen; fragt Airbnb dann nicht, ist nichts zu tun.
         if fertig(seite):
-            return True
+            with contextlib.suppress(Exception):  # die Prüfung unten entscheidet
+                _airbnb._aufrufen(seite, self.quelle._adresse() + EINKUENFTE_PFAD)
+                _ruhe(seite, 1500)
+            if fertig(seite):
+                return True
 
         browser.auf_mensch_warten(kontext, seite, fertig, self.basis.melden,
                                   hoechstens_minuten=CODE_WARTEN_MINUTEN, text=CODE_HINWEIS)
@@ -367,9 +440,10 @@ class CoHostAbruf:
     def _bestaetigung(self, seite) -> bool:
         try:
             text = seite.inner_text("body", timeout=5000)
+            ueberschriften = seite.locator("h1, h2, h3").all_inner_texts()
         except Exception:  # noqa: BLE001 - Seite lädt gerade
-            text = ""
-        return bestaetigung_erkannt(seite.url, text)
+            text, ueberschriften = "", []
+        return bestaetigung_erkannt(seite.url, text, ueberschriften)
 
     def _pruefen(self, seite) -> None:
         """Nach jedem Seitenwechsel: Code-Abfrage oder Anmeldeseite?"""
@@ -382,6 +456,7 @@ class CoHostAbruf:
         _airbnb._aufrufen(seite, self.quelle._adresse() + EINKUENFTE_PFAD)
         _ruhe(seite, 1500)
         self._pruefen(seite)
+        self._werbung_schliessen(seite)
         link = self._element(seite, RE_CO_HOST_LINK)
         try:
             link.wait_for(timeout=WARTEN_MS)
@@ -389,6 +464,25 @@ class CoHostAbruf:
             self._pruefen(seite)
             raise SchrittFehlt("„Als Co-Gastgeber:in ansehen“ unter „Einkünfte“ nicht gefunden.") from None
         return link
+
+    @staticmethod
+    def _werbung_schliessen(seite) -> None:
+        """Airbnb legt über „Einkünfte“ manchmal einen Hinweis-Dialog („Entdecke Möglichkeiten …“), der
+        jeden Klick abfängt. Solche Dialoge ohne Eingabefeld schließen („Schließen“, sonst Escape)."""
+        for _ in range(3):
+            dialog = seite.locator("[role=dialog][aria-modal=true], [role=dialog]").filter(
+                has_not=seite.locator("input")).first
+            try:
+                if not dialog.is_visible(timeout=1500):
+                    return
+            except Exception:  # noqa: BLE001 - kein Dialog
+                return
+            knopf = dialog.get_by_role("button", name=RE_SCHLIESSEN).first
+            try:
+                knopf.click(timeout=3000)
+            except Exception:  # noqa: BLE001 - kein Knopf: Escape
+                seite.keyboard.press("Escape")
+            _ruhe(seite, 800)
 
     @staticmethod
     def _element(bereich, muster: re.Pattern):
@@ -483,7 +577,7 @@ class CoHostAbruf:
         self._pruefen(seite)
         zeilen = self._zeilen(seite, warten=True)
         for _ in range(HOECHSTENS_NACHLADEN):
-            daten = [auszahlung_lesen(i, t).datum for i, t in enumerate(zeilen)]
+            daten = [a.datum for a in auszahlungen_lesen(zeilen)]
             aelteste = min((d for d in daten if d), default=None)
             if self.basis.ab is not None and aelteste is not None and aelteste < self.basis.ab:
                 break
@@ -499,16 +593,19 @@ class CoHostAbruf:
             if len(neu) <= len(zeilen):
                 break
             zeilen = neu
-        auszahlungen = [auszahlung_lesen(i, t) for i, t in enumerate(zeilen)]
-        return auszahlungen
+        return auszahlungen_lesen(zeilen)
 
     def _zeilen(self, seite, warten: bool = False) -> list[str]:
         ende = WARTEN_MS if warten else 0
         gewartet = 0
         while True:
-            zeilen = [z for z in seite.evaluate(_ZEILEN_JS) if datum_lesen(z)]
+            zeilen = [z for z in seite.evaluate(_ZEILEN_JS) if datum_lesen(z) or tag_monat(z)]
             if zeilen or gewartet >= ende:
+                if not zeilen:
+                    self._pruefen(seite)  # leer, weil Airbnb in der Seite nach dem Code fragt?
                 return zeilen
+            if gewartet and gewartet % 5000 == 0:
+                self._pruefen(seite)
             _ruhe(seite, 1000)
             gewartet += 1000
 
@@ -520,16 +617,7 @@ class CoHostAbruf:
         if auszahlung.nummer >= len(auszahlungen):
             raise SchrittFehlt("Die Liste „Ausgezahlt“ ist kürzer geworden.")
         nummer = auszahlung.nummer
-        ok = seite.evaluate(r"""n => {
-          const kandidaten = [...document.querySelectorAll('[role=row], tr, li, a[href]')]
-            .filter(e => /20\d\d/.test(e.innerText || '') && /\d[,.]\d\d/.test(e.innerText || ''))
-            .filter(e => !e.querySelector('[role=row], tr'));
-          const zeilen = kandidaten.filter(e => !kandidaten.some(a => a !== e && e.contains(a)));
-          const z = zeilen[n]; if (!z) return false;
-          const ziele = [...z.querySelectorAll('a[href], button, [role=button], [role=link]')];
-          (ziele[ziele.length - 1] || z).click();
-          return true;
-        }""", nummer)
+        ok = seite.evaluate(_ZEILE_KLICKEN_JS, nummer)
         if not ok:
             raise SchrittFehlt("Eine Zeile unter „Ausgezahlt“ ließ sich nicht öffnen.")
         _ruhe(seite, 2500)
@@ -619,8 +707,7 @@ class CoHostAbruf:
             ziel.wait_for_load_state("domcontentloaded", timeout=WARTEN_MS)
             _ruhe(ziel, 2500)
             self._pruefen(ziel)
-            code = RE_BUCHUNGSCODE.search(ziel.inner_text("body"))
-            fund = Fund(buchungscode=code.group(1) if code else "")
+            fund = Fund(buchungscode=buchungscode_finden(ziel.inner_text("body")))
             fund.link, fund.grund = self._mwst_link(kontext, ziel)
             return fund
         finally:

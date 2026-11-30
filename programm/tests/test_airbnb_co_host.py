@@ -324,11 +324,14 @@ AUSZAHLUNGEN = {
 }
 BUCHUNGEN = [code for liste in AUSZAHLUNGEN.values() for *_, codes in liste for code in codes]
 BUCHUNG_ZU_RECHNUNG = {code: f"inv{i:04d}" for i, code in enumerate(BUCHUNGEN, 1)}  # E001 → inv0001 usw.
-RECHNUNGSDATUM = {"HMTESTE003": "2025-12-30"}  # Rechnung älter als „Belege ab“, Auszahlung aber nicht
+RECHNUNGSDATUM = {"HMTESTE003": "2025-12-30", "HMTESTE000": "2025-02-01"}  # Rechnung älter als „Belege ab“, Auszahlung aber nicht
 
 
-def _einkuenfte_html() -> str:
+def _einkuenfte_html(echt: bool = False, werbung: bool = False, code_in_der_seite: bool = False) -> str:
+    """``echt``: Bauart wie am echten Konto gesehen — div[role=row] mit Knopf „Show details. …“, Datum ohne
+    Jahr. ``werbung``: Hinweis-Dialog über allem. ``code_in_der_seite``: „Ausgezahlt“ zeigt die Code-Abfrage."""
     konten = json.dumps([EIGENES, ERIKA, JUERGEN])
+    schalter = json.dumps({"echt": echt, "werbung": werbung, "code": code_in_der_seite})
     daten = json.dumps({n: [[k, d, a] for k, d, a, _ in zeilen] for n, zeilen in AUSZAHLUNGEN.items()})
     return """<html><body>
 <nav><a href="#">Performance</a><a href="#">Anstehend</a><button id="ausgezahlt">Ausgezahlt</button>
@@ -336,7 +339,15 @@ def _einkuenfte_html() -> str:
 <a href="#">Einstellungen und Dokumente</a></nav>
 <h1 id="kopf">Einkünfte</h1><main id="inhalt"></main>
 <script>
-const KONTEN = """ + konten + """, DATEN = """ + daten + """;
+const KONTEN = """ + konten + """, DATEN = """ + daten + """, S = """ + schalter + """;
+if (S.werbung) {
+  const w = document.createElement("div");
+  w.setAttribute("role", "dialog"); w.setAttribute("aria-modal", "true");
+  w.innerHTML = "<h2>Entdecke Möglichkeiten</h2><button>Tipps anzeigen</button><button aria-label='Schließen'>×</button>";
+  w.style = "position:fixed;inset:0;background:white;z-index:9";
+  document.body.append(w);
+  w.querySelector("[aria-label=Schließen]").onclick = () => w.remove();
+}
 const gewaehlt = () => sessionStorage.getItem("gewaehlt") || KONTEN[0];
 function kopf() {
   const n = gewaehlt();
@@ -345,7 +356,26 @@ function kopf() {
 kopf();
 let alle = false;
 function liste() {
+  if (S.code) {
+    document.getElementById("inhalt").innerHTML = "<h2>Zwei-Faktor-Authentifizierung</h2><h2>Bitte bestätige deine "
+      + "Identität</h2><button>Weiter</button>";
+    return;
+  }
   const zeilen = DATEN[gewaehlt()].filter((z, i) => alle || i < 2);
+  if (S.echt) {
+    let html = "<div role=table>";
+    for (const [k, d] of zeilen) {
+      const kurz = d.replace(/ 20\\d\\d$/, "");
+      html += "<div role=row tabindex=0><div>" + kurz + " Gesendet · Überweisung bis zum 20. Dez.</div><div>250,00 €"
+        + "</div><div><button aria-label='Show details. Gesendet, " + kurz + ", 250,00 €' "
+        + "data-ziel='" + k + "'></button></div></div>";
+    }
+    document.getElementById("inhalt").innerHTML = html + "</div>" + (alle ? "" : "<button id='mehr'>Mehr anzeigen</button>");
+    document.querySelectorAll("[data-ziel]").forEach(b => b.onclick = () => location.href = "/earnings/payouts/" + b.dataset.ziel);
+    const mehr = document.getElementById("mehr");
+    if (mehr) mehr.onclick = () => { alle = true; liste(); };
+    return;
+  }
   let html = "<table><tr><th>Status</th><th>Datum</th><th>Betrag</th><th>Ausgezahlt</th><th></th><th></th></tr>";
   for (const [k, d, a] of zeilen) html += "<tr><td>Gesendet</td><td>" + d + "</td><td>250,00 €</td><td>250,00 €</td><td>"
     + a + "</td><td><a href='/earnings/payouts/" + k + "' aria-label='Auszahlung öffnen'>&gt;</a></td></tr>";
@@ -384,8 +414,9 @@ def _auszahlung_html(kennung: str) -> str:
     return "<html><body>404</body></html>"
 
 
-def _buchung_html(code: str) -> str:
-    return f"""<html><body><h1>Buchung {code}</h1><p>Bestätigungscode {code}</p>
+def _buchung_html(code: str, echt: bool = False) -> str:
+    angabe = f"Bestätigung {' '.join(code)}" if echt else f"Bestätigungscode {code}"  # echt: mit Leerzeichen
+    return f"""<html><body><h1>Buchung</h1><p>{angabe}</p>
 <p>Einkünfte gesamt</p><button id="betrag">125,00 €</button>
 <div role="dialog" aria-label="Einkünfte" hidden><h2>Einkünfte</h2><button>Einkünfte anzeigen</button>
 <a href="/invoice/{BUCHUNG_ZU_RECHNUNG[code]}">Mehrwertsteuerrechnung</a></div>
@@ -417,7 +448,8 @@ def _chromium_da() -> bool:
 def falsches_airbnb(monkeypatch):
     if not _chromium_da():
         pytest.skip("Chromium nicht installiert")
-    zustand = {"airlock": 0, "code_kommt": True, "seiten": [], "wartezeiten": []}
+    zustand = {"airlock": 0, "code_kommt": True, "seiten": [], "wartezeiten": [], "echt": False, "werbung": False,
+               "code_in_der_seite": 0}
     original = browser.profil_oeffnen
 
     def html(route, text):
@@ -433,11 +465,11 @@ def falsches_airbnb(monkeypatch):
                                "Identität</h2><label><input type=radio name=w>SMS</label><button>Weiter</button>"
                                "</body></html>")
         if pfad == "/earnings":
-            return html(route, _einkuenfte_html())
+            return html(route, _einkuenfte_html(zustand["echt"], zustand["werbung"], zustand["code_in_der_seite"] > 0))
         if pfad.startswith("/earnings/payouts/"):
             return html(route, _auszahlung_html(pfad.rsplit("/", 1)[-1]))
         if pfad.startswith("/hosting/reservations/details/"):
-            return html(route, _buchung_html(pfad.rsplit("/", 1)[-1]))
+            return html(route, _buchung_html(pfad.rsplit("/", 1)[-1], zustand["echt"]))
         if pfad.startswith("/invoice/"):
             return html(route, _rechnung_html(pfad.rsplit("/", 1)[-1]))
         return route.fulfill(status=404, body="404")
@@ -455,7 +487,10 @@ def falsches_airbnb(monkeypatch):
         hinweis(text)
         if not zustand["code_kommt"]:
             return "zeit"
-        zustand["airlock"] -= 1
+        if zustand["code_in_der_seite"]:
+            zustand["code_in_der_seite"] -= 1
+        else:
+            zustand["airlock"] -= 1
         seite.goto(f"{ADRESSE}/earnings")
         return "erkannt"
 
@@ -541,3 +576,40 @@ def test_browser_ohne_co_host_bereich_meldet_abweichung(tmp_path, falsches_airbn
     quelle, umgebung_fuer, basis, *_ = _browser_lauf(tmp_path)
     (erg,) = quelle.co_host_holen(umgebung_fuer, basis)
     assert erg.status == "unvollstaendig" and "Als Co-Gastgeber:in ansehen" in erg.abweichungen[0]
+
+
+def test_browser_echte_bauart_werbung_und_code_in_der_seite(tmp_path, falsches_airbnb):
+    """So am echten Konto gesehen: Hinweis-Dialog über „Einkünfte“, Zeilen als div[role=row] mit „Show details“
+    und Datum ohne Jahr, Buchungscode mit Leerzeichen, Code-Abfrage mitten in „Ausgezahlt“ (ohne /airlock)."""
+    falsches_airbnb.update(echt=True, werbung=True, code_in_der_seite=1)
+    quelle, umgebung_fuer, basis, abgeliefert, _, meldungen = _browser_lauf(tmp_path)
+    erika, juergen = quelle.co_host_holen(umgebung_fuer, basis)
+    assert airbnb_co_host.CODE_HINWEIS in meldungen and falsches_airbnb["wartezeiten"] == [5]
+    assert sorted(b.buchungscode for b in abgeliefert[ERIKA]) == ["HMTESTE001", "HMTESTE002"]
+    assert [b.buchungscode for b in abgeliefert[JUERGEN]] == ["HMTESTJ001"]
+    assert (erika.status, erika.abweichungen, juergen.status) == ("ok", [], "ok")
+    assert erika.vorhanden == erika.erwartet == 2
+
+
+@pytest.mark.parametrize("texte, heute, erwartet", [
+    (["14. Nov. Gesendet · bis zum 9. Dezember 1,00 €", "3. Juni Gesendet 2,00 €", "20. Dez. Gesendet 1,00 €",
+      "2. Feb. Gesendet 1,00 €"], date(2026, 11, 30),
+     [date(2026, 11, 14), date(2026, 6, 3), date(2025, 12, 20), date(2025, 2, 2)]),
+    (["20. Dez. Gesendet 1,00 €"], date(2026, 11, 30), [date(2025, 12, 20)]),
+    (["14. Nov. 2025 1,00 €", "3. Okt. 1,00 €"], date(2026, 11, 30), [date(2025, 11, 14), date(2025, 10, 3)]),
+])
+def test_auszahlungen_ohne_jahr(texte, heute, erwartet):
+    assert [a.datum for a in airbnb_co_host.auszahlungen_lesen(texte, heute)] == erwartet
+
+
+def test_buchungscode_auch_mit_leerzeichen():
+    assert airbnb_co_host.buchungscode_finden("Bestätigung H M T E S T 0 0 0 1 Details") == "HMTEST0001"
+    assert airbnb_co_host.buchungscode_finden("Code HMTEST0001.") == "HMTEST0001"
+    assert airbnb_co_host.buchungscode_finden("A B C") == ""
+
+
+def test_code_abfrage_in_der_seite_erkannt():
+    text = "Einkünfte Ausgezahlt Zwei-Faktor-Authentifizierung Bitte bestätige deine Identität"
+    assert airbnb_co_host.bestaetigung_erkannt(f"{ADRESSE}/earnings/1/paid", text,
+                                               ["Ausgezahlt", "Zwei-Faktor-Authentifizierung"])
+    assert not airbnb_co_host.bestaetigung_erkannt(f"{ADRESSE}/earnings/1/paid", "Ausgezahlt", ["Ausgezahlt"])
