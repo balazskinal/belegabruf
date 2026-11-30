@@ -99,6 +99,7 @@ def _sendung(protokoll: Protokoll, schluessel: str) -> Sendung | None:
         quelle=zeile.get("quelle") or protokoll.quelle, schluessel=schluessel,
         rechnungsnummer=zeile.get("rechnungsnummer") or "", rechnungsdatum=datum,
         gutschrift="_Gutschrift" in datei.name, dateiname=datei.name, inhalt=datei.read_bytes(),
+        zusatz=protokoll.zusatz,
     )
 
 
@@ -218,8 +219,15 @@ def alle_abrufen(einst: Einstellungen, konten: list[Konto], bereit: Callable[[Ko
     return ergebnisse
 
 
+def mit_co_host(ergebnisse: list[Ergebnis]) -> list[Ergebnis]:
+    """Die Ergebnisse der Konten und dahinter je Konto die seiner Eigentümer (Airbnb Co-Host)."""
+    return [e for erg in ergebnisse for e in (erg, *erg.co_host)]
+
+
 def exit_code(ergebnisse: list[Ergebnis]) -> int:
-    """0 alles gut, 2 Anmeldung nötig/abgelaufen, nicht alles geholt oder verschickt, 1 Fehler."""
+    """0 alles gut, 2 Anmeldung nötig/abgelaufen, nicht alles geholt oder verschickt, 1 Fehler.
+    Die Ergebnisse je Eigentümer (Airbnb Co-Host) zählen mit."""
+    ergebnisse = mit_co_host(ergebnisse)
     status = {e.status for e in ergebnisse}
     if "fehler" in status:
         return 1
@@ -250,8 +258,7 @@ def abrufen(einst: Einstellungen, konto: Konto, melden: Melden, nachholen: bool 
         protokoll.erstlauf_setzen("offen")
     try:
         # Lokale Ziele (Ordner) beim Abruf; Lieferziele (Mail) schicken danach, was fehlt.
-        ziele = [ziel_verzeichnis.erstellen(name, einst.belegordner, ablage=einst.ablage)
-                 for name in einst.ziele if name not in ziel_verzeichnis.LIEFERZIELE]
+        ziele = _ordnerziele(einst)
         quelle = quelle_fuer(konto)
     except KeyError as fehler:
         return Ergebnis(konto.quelle, konto.name, status="fehler", fehler=str(fehler).strip("'\""),
@@ -284,7 +291,92 @@ def abrufen(einst: Einstellungen, konto: Konto, melden: Melden, nachholen: bool 
             "wenn du sie weitergegeben hast. Sonst holt „Fehlende Dateien neu holen“ sie noch einmal "
             "(im Terminal-Menü: E)."
         )
+    if _co_host_an(konto):
+        if ergebnis.status in {"abgelaufen", "anmeldung_noetig"}:
+            ergebnis.hinweise.append("Co-Host-Rechnungen diesmal nicht geholt, weil die Anmeldung fehlt.")
+        else:
+            ergebnis.co_host = _co_host_abrufen(einst, konto, quelle, ziele, melden, nachholen, ab)
     return ergebnis
+
+
+def _ordnerziele(einst: Einstellungen) -> list:
+    """Lokale Ziele (Ordner) beim Abruf; Lieferziele (Mail) schicken danach, was fehlt."""
+    return [ziel_verzeichnis.erstellen(name, einst.belegordner, ablage=einst.ablage)
+            for name in einst.ziele if name not in ziel_verzeichnis.LIEFERZIELE]
+
+
+# ── Airbnb als Co-Gastgeber:in (2.3.0) ───────────────────────────────────────
+
+
+def _co_host_an(konto: Konto) -> bool:
+    if konto.quelle != "airbnb":
+        return False
+    from belegabruf.quellen.airbnb import co_host_an
+
+    return co_host_an(konto)
+
+
+def co_host_protokoll(einst: Einstellungen, konto: Konto, eigentuemer: str) -> Protokoll:
+    """Je Eigentümer ein eigenes Protokoll — damit erster Lauf, Zählung und Versand je Eigentümer
+    stimmen. Es liegt in einem Unterordner, den die Übernahme verwaister Konten nicht ansieht:
+
+        <Datenordner>/protokolle/airbnb/co-host/<konto>/<eigentümer>.csv"""
+    from belegabruf.quellen.airbnb_co_host import ordnername
+
+    name = ordnername(eigentuemer)
+    datei = (pfade.datenordner() / "protokolle" / pfade.kurzname(konto.quelle) / "co-host"
+             / pfade.kurzname(konto.name) / f"{pfade.kurzname(name)}.csv")
+    return Protokoll(konto.quelle, konto.name, einst.belegordner, datei=datei, zusatz=name)
+
+
+def _co_host_abrufen(einst: Einstellungen, konto: Konto, quelle: Quelle, ziele: list, melden: Melden,
+                     nachholen: bool, ab: date | None) -> list[Ergebnis]:
+    """Holt die Rechnungen der Eigentümer. Je Eigentümer wie ein eigenes Konto: Protokoll,
+    erster Lauf (nur ablegen, wenn ``erstversand = "nicht"``), Versand an die Lieferziele."""
+    from belegabruf.quellen.airbnb_co_host import ANZEIGE_ALLGEMEIN
+
+    nur_ablegen = einst.mail.erstversand == "nicht"
+    laeufe: dict[str, tuple[Protokoll, dict[str, int], bool, Umgebung]] = {}
+
+    def umgebung_fuer(eigentuemer: str) -> Umgebung:
+        if eigentuemer not in laeufe:
+            protokoll = co_host_protokoll(einst, konto, eigentuemer)
+            markiert = protokoll.ziele_abgleichen(lieferziel_namen(einst), bestand_markieren=nur_ablegen)
+            erstlauf = protokoll.erstlauf_offen()
+            if erstlauf:
+                protokoll.erstlauf_setzen("offen")
+            laeufe[eigentuemer] = (protokoll, markiert, erstlauf,
+                                   _umgebung(einst, protokoll, ziele, melden, nachholen, ab))
+        return laeufe[eigentuemer][3]
+
+    def nicht_abliefern(beleg: Beleg) -> list[str]:
+        raise RuntimeError("Co-Host: Belege nur über die Umgebung des Eigentümers abliefern")
+
+    basis = Umgebung(bekannt=lambda s: False, abliefern=nicht_abliefern, vorhandene_datei=lambda s: None,
+                     melden=melden, sichtbar=einst.sichtbar, ab=ab)
+    try:
+        ergebnisse = quelle.co_host_holen(umgebung_fuer, basis)  # type: ignore[attr-defined]
+    except (BrowserFehlt, ProfilBelegt) as fehler:
+        ergebnisse = [Ergebnis(konto.quelle, konto.name, status="fehler", fehler=str(fehler),
+                               eigentuemer=ANZEIGE_ALLGEMEIN)]
+    except Exception as fehler:  # noqa: BLE001 - nie abstürzen, immer melden (nur der Typ)
+        ergebnisse = [Ergebnis(konto.quelle, konto.name, status="fehler", eigentuemer=ANZEIGE_ALLGEMEIN,
+                               fehler=f"Co-Host-Rechnungen abgebrochen ({type(fehler).__name__}).")]
+    for erg in ergebnisse:
+        allgemein = erg.eigentuemer == ANZEIGE_ALLGEMEIN
+        erg.anzeige = f"{konto.anzeige} · Co-Host" + ("" if allgemein else f" {erg.eigentuemer}")
+        erg.ab = ab.isoformat() if ab else ""
+        if erg.eigentuemer not in laeufe:
+            continue
+        protokoll, markiert, erstlauf, _ = laeufe[erg.eigentuemer]
+        if erstlauf:
+            _erstlauf_abschliessen(einst, protokoll, erg, nur_ablegen)
+        _liefern_ohne_absturz(einst, protokoll, erg, melden, markiert)
+        fehlen = len(protokoll.fehlende("rechnung"))
+        if fehlen:
+            erg.hinweise.append(f"{fehlen} schon geholte Rechnung(en) liegen nicht mehr im Belegordner. Sonst holt "
+                                "„Fehlende Dateien neu holen“ sie noch einmal (im Terminal-Menü: E).")
+    return ergebnisse
 
 
 def _umgebung(einst: Einstellungen, protokoll: Protokoll, ziele: list, melden: Melden, nachholen: bool,
@@ -361,53 +453,64 @@ STATUS_TEXT = {
 
 def zusammenfassung(ergebnisse: list[Ergebnis], belegordner: Path) -> str:
     zeilen = ["", "Zusammenfassung", "───────────────"]
-    for erg in ergebnisse:
-        name = erg.anzeige or f"{quellen.anzeigename(erg.quelle)} ({erg.konto})"
-        zeilen.append(f"{name}: {STATUS_TEXT.get(erg.status, erg.status)}")
-        if erg.status in {"ok", "abgelaufen", "unvollstaendig"} or erg.neu or erg.schon_da:
-            zeilen.append(f"  {erg.neu} neu, {erg.schon_da} schon vorhanden"
-                          + (f", {erg.uebersprungen} übersprungen (älter als Zeitraum)" if erg.uebersprungen else ""))
-            if erg.ab:
-                zeilen.append(f"  Zeitraum: Belege ab {date.fromisoformat(erg.ab):%d.%m.%Y}")
-            if erg.kontrolle_neu:
-                zeilen.append(f"  {erg.kontrolle_neu} Monatsübersicht(en) neu (Ordner kontrolle)")
-            if erg.erwartet is not None and erg.vorhanden is not None:
-                passt = "✓ passt" if erg.erwartet == erg.vorhanden else "✗ ABWEICHUNG"
-                uebersicht = "Monatsübersichten nennen" if erg.quelle == "airbnb" else "Übersicht nennt"
+    for erg in mit_co_host(ergebnisse):
+        zeilen += _block(erg)
+    zeilen.append("")
+    zeilen.append(f"Belegordner: {belegordner}")
+    return "\n".join(zeilen)
+
+
+def _block(erg: Ergebnis) -> list[str]:
+    """Die Zeilen eines Kontos (oder eines Eigentümers bei Airbnb Co-Host) in der Zusammenfassung."""
+    zeilen: list[str] = []
+    name = erg.anzeige or f"{quellen.anzeigename(erg.quelle)} ({erg.konto})"
+    zeilen.append(f"{name}: {STATUS_TEXT.get(erg.status, erg.status)}")
+    if erg.status in {"ok", "abgelaufen", "unvollstaendig"} or erg.neu or erg.schon_da:
+        zeilen.append(f"  {erg.neu} neu, {erg.schon_da} schon vorhanden"
+                      + (f", {erg.uebersprungen} übersprungen (älter als Zeitraum)" if erg.uebersprungen else ""))
+        if erg.ab:
+            zeilen.append(f"  Zeitraum: Belege ab {date.fromisoformat(erg.ab):%d.%m.%Y}")
+        if erg.kontrolle_neu:
+            zeilen.append(f"  {erg.kontrolle_neu} Monatsübersicht(en) neu (Ordner kontrolle)")
+        if erg.erwartet is not None and erg.vorhanden is not None:
+            passt = "✓ passt" if erg.erwartet == erg.vorhanden else "✗ ABWEICHUNG"
+            uebersicht = "Monatsübersichten nennen" if erg.quelle == "airbnb" else "Übersicht nennt"
+            if erg.eigentuemer:
+                zeilen.append(f"  Kontrolle: Auszahlungen nennen {erg.erwartet} Buchung(en), "
+                              f"davon Rechnung geholt: {erg.vorhanden} — {passt}")
+            else:
                 zeilen.append(
                     f"  Kontrolle: {uebersicht} {erg.erwartet} Rechnungen, "
                     f"davon geholt: {erg.vorhanden} — {passt}"
                 )
-        if erg.erstlauf_abgelegt:
-            zeilen.append(f"  {erg.erstlauf_abgelegt} Beleg(e) abgelegt, nicht verschickt (erster Lauf)")
-        for stand in erg.lieferungen.values():
-            name = stand["anzeige"]
-            if stand["schon_markiert"]:
-                zeilen.append(f"  {name}: neu eingeschaltet — {stand['schon_markiert']} schon geholte "
-                              "Rechnung(en) gelten als verschickt und gehen nicht raus")
-            teile = []
-            if stand["geliefert"]:
-                teile.append(f"{stand['geliefert']} verschickt")
-            if stand["offen"]:
-                teile.append(f"{stand['offen']} noch nicht verschickt (liegen im Belegordner, "
-                             "der nächste Lauf versucht es erneut)")
-            if teile:
-                zeilen.append(f"  {name}: " + ", ".join(teile))
-            elif not stand["unklar"]:
-                zeilen.append(f"  {name}: nichts Neues zu verschicken")
-            if stand["fehler"]:
-                zeilen.append(f"  ! {name}: {stand['fehler']}")
-            for nummer in stand["unklar"]:
-                zeilen.append(
-                    f"  ! {name}: Bei Rechnung {nummer} kam nach dem Senden keine Antwort. Ob die Mail "
-                    "angekommen ist, ist unklar — bitte beim Empfänger nachsehen und sie notfalls von Hand "
-                    "schicken. (Das Programm schickt sie nicht noch einmal, damit sie nicht doppelt ankommt.)")
-        for abw in erg.abweichungen:
-            zeilen.append(f"  ! {abw}")
-        for hinweis in erg.hinweise:
-            zeilen.append(f"  · {hinweis}")
-        if erg.fehler:
-            zeilen.append(f"  Fehler: {erg.fehler}")
-    zeilen.append("")
-    zeilen.append(f"Belegordner: {belegordner}")
-    return "\n".join(zeilen)
+    if erg.erstlauf_abgelegt:
+        zeilen.append(f"  {erg.erstlauf_abgelegt} Beleg(e) abgelegt, nicht verschickt (erster Lauf)")
+    for stand in erg.lieferungen.values():
+        name = stand["anzeige"]
+        if stand["schon_markiert"]:
+            zeilen.append(f"  {name}: neu eingeschaltet — {stand['schon_markiert']} schon geholte "
+                          "Rechnung(en) gelten als verschickt und gehen nicht raus")
+        teile = []
+        if stand["geliefert"]:
+            teile.append(f"{stand['geliefert']} verschickt")
+        if stand["offen"]:
+            teile.append(f"{stand['offen']} noch nicht verschickt (liegen im Belegordner, "
+                         "der nächste Lauf versucht es erneut)")
+        if teile:
+            zeilen.append(f"  {name}: " + ", ".join(teile))
+        elif not stand["unklar"]:
+            zeilen.append(f"  {name}: nichts Neues zu verschicken")
+        if stand["fehler"]:
+            zeilen.append(f"  ! {name}: {stand['fehler']}")
+        for nummer in stand["unklar"]:
+            zeilen.append(
+                f"  ! {name}: Bei Rechnung {nummer} kam nach dem Senden keine Antwort. Ob die Mail "
+                "angekommen ist, ist unklar — bitte beim Empfänger nachsehen und sie notfalls von Hand "
+                "schicken. (Das Programm schickt sie nicht noch einmal, damit sie nicht doppelt ankommt.)")
+    for abw in erg.abweichungen:
+        zeilen.append(f"  ! {abw}")
+    for hinweis in erg.hinweise:
+        zeilen.append(f"  · {hinweis}")
+    if erg.fehler:
+        zeilen.append(f"  Fehler: {erg.fehler}")
+    return zeilen

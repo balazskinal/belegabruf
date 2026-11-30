@@ -87,7 +87,9 @@ Was einmal geholt wurde, wird nicht noch einmal geholt — **auch wenn du die Da
 Belegordner löschst oder verschiebst.** Das merkt sich ein **Protokoll** bei den Einstellungen (nicht
 im Belegordner). Den Belegordner darfst du also jederzeit leeren oder an die Buchhaltung bzw. den
 Steuerberater weiterreichen, ohne dass alles wiederkommt. Gastnamen kommen nirgends vor — weder in
-Dateinamen noch im Protokoll.
+Dateinamen noch im Protokoll. (Ausnahme mit Absicht: Wer als Co-Gastgeber:in die Rechnungen der Eigentümer
+holt, bekommt deren **Namen** in Ordner, Dateiname und Mail-Betreff, siehe
+[Co-Hosting](#co-hosting--fremde-unterkünfte).)
 
 **Belege nur vom Anbieter selbst.** Gespeichert wird ein Beleg nur, wenn er von der Adresse des
 Anbieters kommt — über `https`, ohne fremden Port:
@@ -258,10 +260,40 @@ trotzdem; das Konto steht dann auf „unvollständig“ mit dem Hinweis „kein 
 Unterkunft“. Nur wenn keine Unterkunft Finanzen zeigt, heißt es „Dieses Booking-Konto hat keinen Zugriff
 auf Finanzen“.
 
-**Airbnb:** Belegabruf liest bisher nur die Steuerdokumente des eigenen Kontos. Der Weg für Co-Gastgeber
-über *Einkünfte → „Als Co-Gastgeber ansehen“* wird noch nicht unterstützt. Bis dahin: ein eigenes Konto
-des Eigentümers in Belegabruf anlegen (der Eigentümer meldet sich darin selbst an), oder der Eigentümer
-exportiert die Rechnungen selbst.
+**Airbnb (ab 2.3.0):** Beim Airbnb-Konto gibt es in den Einstellungen den Haken **„Auch Rechnungen als
+Co-Gastgeber holen“** (in der Einstellungsdatei `co_host = true`). Er ist **aus**, solange du ihn nicht
+setzt — dann ändert sich nichts. Ist er an, holt Belegabruf nach deinen eigenen Rechnungen auch die
+**Mehrwertsteuerrechnungen der Eigentümer**, deren Inserate du als Co-Gastgeber:in betreust:
+
+- Es öffnet *Einkünfte → „Als Co-Gastgeber:in ansehen“* und geht im Auswahlfenster **jeden Eigentümer
+  einzeln** durch. Dein eigenes Konto steht dort mit in der Liste und wird übersprungen.
+- Je Eigentümer: unter *„Ausgezahlt“* jede Auszahlung ab „Belege ab“, darin jede Buchung → *Details* →
+  Betrag → *„Mehrwertsteuerrechnung“*. Geprüft und gespeichert wird jede Rechnung wie die eigenen (nur von
+  Airbnb, nie eine Anmelde- oder Fehlerseite, mit Rechnungsnummer und Buchungscode). Ältere als „Belege ab“
+  werden nicht gespeichert.
+- Ablage je Eigentümer in einem eigenen Ordner:
+  `airbnb/Co-Host/<Eigentümer>/<Jahr>/<Rechnungsdatum>_<Eigentümer>_<Buchungscode>_<Rechnungsnummer>.pdf`.
+  Der Name ist für Mac und Windows bereinigt (z. B. ohne `/` oder `:`; im Dateinamen mit `-` statt
+  Leerzeichen).
+- Ist der Mailversand an, gehen sie an dieselben Adressen wie deine eigenen Rechnungen, mit dem Namen des
+  Eigentümers im Betreff („… – Eigentümer <Name>“). Für jeden Eigentümer gilt wie bei einem neuen Konto die
+  Einstellung **„Erster Versand“**: Bei „nicht verschicken“ (Vorgabe) wird beim ersten Lauf eines
+  Eigentümers nur abgelegt, gemailt wird erst, was danach neu dazukommt.
+- Die Zusammenfassung zeigt **je Eigentümer** eine eigene Zeile „Airbnb · Co-Host <Name>“: neu, schon da,
+  und ob die Zahl der Rechnungen zu den Buchungen in den Auszahlungen passt.
+- **Code-Abfrage:** Bei *Einkünfte* fragt Airbnb oft nach einem Code (Zwei-Faktor, manchmal zusätzlich eine
+  PIN). Dann öffnet sich das Browserfenster sichtbar, Belegabruf meldet *„Airbnb fragt nach einem Code,
+  bitte im Fenster eingeben“* und wartet bis zu 5 Minuten. Danach geht es von allein weiter. Kommt kein
+  Code, endet der Co-Host-Teil als „abgelaufen“ (nicht „fertig“); was schon geholt ist, bleibt, und der
+  nächste Lauf holt nur, was fehlt.
+- Wie viel es ist, bestimmt „Belege ab“: Jede Buchung wird einzeln geöffnet, das dauert bei vielen
+  Buchungen eine Weile — beim ersten Mal lieber mit „letzte 3 Monate“ anfangen.
+- Ein eigenes Protokoll je Eigentümer liegt unter `protokolle/airbnb/co-host/<konto>/`.
+- Nicht dabei: Versand direkt an die Eigentümer und eine Auswahl der Eigentümer von Hand.
+
+Gebaut ist dieser Weg nach dem Ablauf bei einer echten Co-Gastgeberin; Airbnb kann die Seiten jederzeit
+ändern. Klappt ein Schritt nicht, steht das als Abweichung in der Zusammenfassung — der Lauf meldet dann
+nie still „fertig“.
 
 Das Programm **liest nur und lädt herunter**. Angeklickt werden nur der Reiter „Zahlungen von
 Booking.com“, der Jahresfilter und das Zeitraumfeld bei den Auszahlungen — nichts an Preisen,
@@ -394,7 +426,7 @@ sollst.
 | Deine Belege | der Belegordner aus den Einstellungen |
 | Einstellungen | Mac: `~/Library/Application Support/belegabruf/einstellungen.toml` · Windows: `%APPDATA%\belegabruf\einstellungen.toml` |
 | Anmeldungen (Browserprofile) | im selben Ordner unter `profile/` — **darf man jederzeit löschen** |
-| Protokolle (was schon geholt und verschickt ist) | im selben Ordner unter `protokolle/<anbieter>/<konto>.csv` — **nie löschen** |
+| Protokolle (was schon geholt und verschickt ist) | im selben Ordner unter `protokolle/<anbieter>/<konto>.csv` (Airbnb Co-Host: `protokolle/airbnb/co-host/<konto>/<eigentümer>.csv`) — **nie löschen** |
 | Mail-Passwort | im Passwortspeicher des Betriebssystems, nie in einer Datei |
 
 Die Einstellungsdatei ist eine Textdatei mit Erklärungen und lässt sich mit jedem Texteditor
@@ -441,6 +473,13 @@ Ein automatisches Selbst-Update gibt es bewusst nicht.
 
 ## Was neu ist
 
+- **2.3.0** — **Airbnb: Rechnungen als Co-Gastgeber:in.** Neue Einstellung beim Airbnb-Konto „Auch Rechnungen
+  als Co-Gastgeber holen“ (Vorgabe: aus — dann ändert sich nichts). Ist sie an, holt Belegabruf nach den
+  eigenen Rechnungen die Mehrwertsteuerrechnungen jedes Eigentümers aus *Einkünfte → „Als Co-Gastgeber:in
+  ansehen“ → „Ausgezahlt“*, ab „Belege ab“, in einen eigenen Ordner je Eigentümer
+  (`airbnb/Co-Host/<Eigentümer>/…`), mit dem Namen im Dateinamen und im Mail-Betreff. Fragt Airbnb nach
+  einem Code, öffnet sich das Fenster und Belegabruf wartet bis zu 5 Minuten. Die Zusammenfassung zeigt
+  jeden Eigentümer einzeln. Details im Abschnitt [Co-Hosting](#co-hosting--fremde-unterkünfte).
 - **2.2.3** — **Booking.com: Co-Hosting mit einzelnen Unterkünften ohne Finanzrecht.** Fehlt dem Konto bei
   einer Unterkunft das Recht „Finance“, bricht der Abruf nicht mehr für das ganze Konto ab: Die übrigen
   Unterkünfte werden geholt, das Konto steht auf „unvollständig“ mit einem Hinweis zu genau dieser
@@ -576,6 +615,7 @@ programm/
                       Bedienseite (seite.html) — ruft dieselben Bausteine wie das CLI
     ablauf.py         Gerüst: prüfen, anmelden lassen, holen, abliefern
     quellen/          ein Baustein je Anbieter: airbnb.py, skool.py, xentra.py, booking.py
+      airbnb_co_host.py  Airbnb als Co-Gastgeber:in (Einkünfte der Eigentümer, nur mit co_host = true)
       basis.py        die feste Schnittstelle für Bausteine
     ziele/            wohin Belege geliefert werden: ordner.py, mail.py
     protokoll.py      Protokoll je Anbieter und Konto — entscheidet, was schon geholt ist
@@ -613,6 +653,7 @@ jeder fremde Beitrag vor einem Release vollständig geprüft. Regeln für Bauste
 - menschliches Tempo (`browser.pause()` zwischen Abrufen)
 - Inhalt prüfen, bevor etwas als Beleg gilt (`pruefung.py`)
 - keine personenbezogenen Daten Dritter (z. B. Gastnamen) in Dateinamen, Protokoll oder Ausgabe
+  (einzige gewollte Ausnahme: der Name des Eigentümers bei Airbnb Co-Host, weil die Belege an ihn gehen)
 
 ### Neue Version veröffentlichen (Maintainer)
 
