@@ -71,6 +71,11 @@ RE_EINKUENFTE_ANZEIGEN = re.compile(r"^\s*(?:Einkünfte\s+anzeigen|View\s+earnin
 RE_AUSGEZAHLT = re.compile(r"^\s*(?:Ausgezahlt|Paid)\s*$", re.I)
 RE_MEHR = re.compile(r"^\s*(?:Mehr\s+anzeigen|Weitere\s+anzeigen|Mehr\s+laden|Show\s+more|Load\s+more)\s*$", re.I)
 RE_SCHLIESSEN = re.compile(r"^\s*(?:Schließen|Close|Nicht jetzt|Not now|Später|Later)\s*$", re.I)
+#: So sagt Airbnb, dass es (noch) keine Auszahlung gibt — nur dann ist eine leere Liste in Ordnung.
+RE_LEER = re.compile(r"keine Auszahlungen|noch keine|Keine Einkünfte|nichts ausgezahlt|No payouts|"
+                     r"no paid earnings|nothing to show|haven['’]t been paid", re.I)
+#: „9 von 9 Auszahlungen“ unter „Ausgezahlt“ (so am echten Konto) — zeigt, ob die Liste vollständig ist.
+RE_GESAMT = re.compile(r"(\d+)\s+(?:von|of)\s+(\d+)\s+(?:Auszahlung|payout)", re.I)
 RE_DETAILS = re.compile(r"^\s*(?:Details(?:\s+anzeigen)?|View\s+details|Show\s+details)\s*$", re.I)
 RE_MWST = re.compile(r"Mehrwertsteuerrechnung|MwSt\.?-?Rechnung|VAT\s+invoice", re.I)
 RE_BETRAG = re.compile(r"^\s*-?(?:€\s?)?\d{1,3}(?:[.\s ]?\d{3})*(?:,\d{2})?\s?€?\s*$|^\s*-?€\s?\d[\d,.]*\s*$")
@@ -95,7 +100,12 @@ RE_BETRAG_TEXT = re.compile(r"\d[,.]\d{2}\s?€|€\s?\d")
 
 
 class BestaetigungNoetig(SitzungAbgelaufen):
-    """Airbnb zeigt statt der Einkünfte eine Bestätigung (Code, PIN)."""
+    """Airbnb zeigt statt der Einkünfte eine Bestätigung (Code, PIN). ``adresse``: die Seite, auf der die Frage
+    kam, wenn es nicht der Einkünfte-Tab war (z. B. eine Rechnung) — dort wird dann auf den Code gewartet."""
+
+    def __init__(self, adresse: str = ""):
+        super().__init__()
+        self.adresse = adresse
 
 
 class SchrittFehlt(Exception):
@@ -194,6 +204,19 @@ def buchungscode_finden(text: str) -> str:
     return m.group(1) if m else ""
 
 
+def eindeutige_namen(namen: list[str]) -> list[tuple[str, str]]:
+    """Je Platz im Auswahlfenster (Schlüssel, Name). Gleiche Namen (auch nach Bereinigung für Ordner) bekommen
+    ab dem zweiten „ (2)“, „ (3)“ … — damit jedes Konto einen eigenen Ordner und ein eigenes Protokoll hat."""
+    gesehen: dict[str, int] = {}
+    liste = []
+    for name in namen:
+        schluessel = ordnername(name).casefold() if name else ""
+        gesehen[schluessel] = gesehen.get(schluessel, 0) + 1
+        nr = gesehen[schluessel]
+        liste.append((name if nr == 1 else f"{name} ({nr})", name))
+    return liste
+
+
 def name_aus_ueberschrift(text: str) -> str:
     """„Einkünfte von Erika Muster“ → „Erika Muster“; ohne Namen → ""."""
     m = RE_UEBERSCHRIFT.search(" ".join((text or "").split()))
@@ -284,6 +307,8 @@ class Stand:
     """Was je Eigentümer in diesem Lauf passiert ist (auch über einen Neustart nach dem Code hinweg)."""
 
     erg: Ergebnis
+    position: int = 0  # Platz im Auswahlfenster
+    roh: str = ""  # Name, wie er im Auswahlfenster steht (der Schlüssel kann „ (2)“ tragen)
     neu_geholt: set[str] = field(default_factory=set)
     fertig: bool = False
 
@@ -338,7 +363,9 @@ class CoHostAbruf:
         self.umgebung_fuer = umgebung_fuer
         self.basis = basis
         self.staende: dict[str, Stand] = {}
-        self.eigenes: str | None = None  # Name des eigenen Kontos im Auswahlfenster ("" = unbekannt)
+        # Platz des eigenen Kontos im Auswahlfenster: None = noch nicht gelesen, -1 = nicht vorgewählt
+        self.eigene_position: int | None = None
+        self.liste_luecke = ""  # von _ausgezahlt_oeffnen: Liste leer ohne Hinweis oder nicht vollständig
         self.allgemein = Ergebnis(quelle.name, quelle.konto.name, eigentuemer=ANZEIGE_ALLGEMEIN)
 
     def _melden(self, text: str) -> None:
@@ -356,13 +383,13 @@ class CoHostAbruf:
                         try:
                             self._durchlauf(kontext, seite)
                             return self._ergebnisse()
-                        except BestaetigungNoetig:
+                        except BestaetigungNoetig as frage:
                             bestaetigungen += 1
                             if bestaetigungen > HOECHSTENS_BESTAETIGUNGEN:
                                 return self._abgelaufen(CODE_ABGELAUFEN)
                             if not sichtbar:
                                 raise  # sichtbar neu öffnen (unten)
-                            if not self._auf_code_warten(kontext, seite):
+                            if not self._auf_code_warten(kontext, seite, frage.adresse):
                                 return self._abgelaufen(CODE_ABGELAUFEN)
             except BestaetigungNoetig:
                 sichtbar = True  # Fenster sichtbar neu öffnen, dort fragt Airbnb wieder
@@ -374,7 +401,7 @@ class CoHostAbruf:
                 self._abweichung(self.allgemein, str(fehler))
                 return self._ergebnisse()
 
-    def _auf_code_warten(self, kontext, seite) -> bool:
+    def _auf_code_warten(self, kontext, seite, adresse: str = "") -> bool:
         """Im sichtbaren Fenster auf den Code warten. True, wenn danach keine Bestätigung mehr offen ist."""
         with contextlib.suppress(Exception):  # nur Komfort
             seite.bring_to_front()
@@ -382,11 +409,11 @@ class CoHostAbruf:
             return not _airbnb._ist_anmeldeseite(s.url) and not self._bestaetigung(s)
 
         # Steht die Frage in diesem Tab (/airlock oder mitten in „Ausgezahlt“), hier bleiben — ein Neuladen
-        # von „Einkünfte“ würde sie verstecken. Sonst kam sie in einem anderen Tab (Rechnung): hier
-        # „Einkünfte“ öffnen; fragt Airbnb dann nicht, ist nichts zu tun.
+        # würde sie verstecken. Sonst kam sie in einem anderen Tab (Rechnung): deren Adresse hier öffnen
+        # (sonst „Einkünfte“); fragt Airbnb dann nicht mehr, ist nichts zu tun.
         if fertig(seite):
             with contextlib.suppress(Exception):  # die Prüfung unten entscheidet
-                _airbnb._aufrufen(seite, self.quelle._adresse() + EINKUENFTE_PFAD)
+                _airbnb._aufrufen(seite, adresse or self.quelle._adresse() + EINKUENFTE_PFAD)
                 _ruhe(seite, 1500)
             if fertig(seite):
                 return True
@@ -530,35 +557,45 @@ class CoHostAbruf:
         (es werden gerade die eigenen Einkünfte gezeigt) und wird übersprungen."""
         dialog = self._auswahl_oeffnen(seite)
         konten = [(str(n).strip(), bool(an)) for n, an in dialog.evaluate(_RADIOS_JS)]
-        erstes_mal = self.eigenes is None
+        erstes_mal = self.eigene_position is None
         if erstes_mal:
-            gewaehlt = [n for n, an in konten if an]
-            self.eigenes = gewaehlt[0] if len(gewaehlt) == 1 else ""
-            if not self.eigenes:
+            gewaehlt = [i for i, (_, an) in enumerate(konten) if an]
+            self.eigene_position = gewaehlt[0] if len(gewaehlt) == 1 else -1
+            if self.eigene_position < 0:
                 self.allgemein.hinweise.append(
                     "Das eigene Konto war im Auswahlfenster nicht vorgewählt. Ein Konto, dessen Einkünfte "
                     "ohne Namen in der Überschrift erscheinen, gilt als das eigene und wird übersprungen.")
         seite.keyboard.press("Escape")
         namen: list[str] = []
-        for name, _ in konten:
-            if not name or gleicher_name(name, self.eigenes or "") or any(gleicher_name(name, n) for n in namen):
+        for position, (schluessel, roh) in enumerate(eindeutige_namen([n for n, _ in konten])):
+            if position == self.eigene_position:
                 continue
-            namen.append(name)
-        for name in namen:
-            if name not in self.staende:
-                self.staende[name] = Stand(Ergebnis(self.quelle.name, self.quelle.konto.name, eigentuemer=name))
+            if not roh:
+                self._abweichung(self.allgemein, f"Ein Konto im Auswahlfenster (Platz {position + 1}) hat keinen "
+                                                 "lesbaren Namen — übersprungen.")
+                continue
+            namen.append(schluessel)
+            if schluessel not in self.staende:
+                self.staende[schluessel] = Stand(Ergebnis(self.quelle.name, self.quelle.konto.name,
+                                                          eigentuemer=schluessel), position=position, roh=roh)
         if erstes_mal:
             self._melden(f"{len(namen)} Eigentümer im Auswahlfenster (das eigene Konto wird übersprungen).")
         return namen
 
     def _eigentuemer_waehlen(self, seite, name: str) -> bool:
-        """Wählt einen Eigentümer im Auswahlfenster. False, wenn es sich als das eigene Konto zeigt."""
+        """Wählt einen Eigentümer im Auswahlfenster (nach seinem Platz, gleiche Namen sind möglich). False,
+        wenn es sich als das eigene Konto zeigt."""
+        stand = self.staende[name]
         dialog = self._auswahl_oeffnen(seite)
         konten = [str(n).strip() for n, _ in dialog.evaluate(_RADIOS_JS)]
-        treffer = [i for i, n in enumerate(konten) if gleicher_name(n, name)]
-        if not treffer:
-            raise SchrittFehlt("steht nicht mehr im Auswahlfenster.")
-        radio = dialog.locator("input[type=radio], [role=radio]").nth(treffer[0])
+        platz = stand.position
+        if platz >= len(konten) or not gleicher_name(konten[platz], stand.roh):
+            treffer = [i for i, n in enumerate(konten) if gleicher_name(n, stand.roh)]
+            if len(treffer) != 1:
+                raise SchrittFehlt("steht nicht mehr eindeutig im Auswahlfenster (Liste hat sich geändert).")
+            platz = stand.position = treffer[0]
+        name = stand.roh  # für die Überschrift: der Name, wie Airbnb ihn zeigt
+        radio = dialog.locator("input[type=radio], [role=radio]").nth(platz)
         try:
             radio.check(timeout=10000, force=True)
         except Exception:  # noqa: BLE001 - manche Radio-Knöpfe sind versteckt: dann das Etikett
@@ -580,7 +617,7 @@ class CoHostAbruf:
         if any(gleicher_name(name_aus_ueberschrift(t), name) for t in texte):
             return True
         self._pruefen(seite)
-        if not self.eigenes and texte and not any(name_aus_ueberschrift(t) for t in texte):
+        if self.eigene_position == -1 and texte and not any(name_aus_ueberschrift(t) for t in texte):
             return False  # Einkünfte ohne Namen: das eigene Konto
         raise SchrittFehlt("Die Einkünfte dieses Eigentümers ließen sich nicht öffnen (Überschrift nennt "
                            "den Namen nicht).")
@@ -613,7 +650,22 @@ class CoHostAbruf:
             if len(neu) <= len(zeilen):
                 break
             zeilen = neu
-        return auszahlungen_lesen(zeilen)
+        auszahlungen = auszahlungen_lesen(zeilen)
+        self.liste_luecke = ""
+        aelteste = min((a.datum for a in auszahlungen if a.datum), default=None)
+        zeitraum_erreicht = self.basis.ab is not None and aelteste is not None and aelteste < self.basis.ab
+        try:
+            text = seite.inner_text("body")
+        except Exception:  # noqa: BLE001
+            text = ""
+        gesamt = RE_GESAMT.search(text)
+        if not auszahlungen and not RE_LEER.search(text):
+            self.liste_luecke = ("Unter „Ausgezahlt“ wurde keine Zeile erkannt und auch kein Hinweis „keine "
+                                 "Auszahlungen“ — vielleicht hat Airbnb die Seite geändert.")
+        elif gesamt and int(gesamt.group(2)) > len(auszahlungen) and not zeitraum_erreicht:
+            self.liste_luecke = (f"Unter „Ausgezahlt“ nennt Airbnb {gesamt.group(2)} Auszahlungen, gelesen wurden "
+                                 f"{len(auszahlungen)} — weitere ließen sich nicht laden.")
+        return auszahlungen
 
     def _zeilen(self, seite, warten: bool = False) -> list[str]:
         ende = WARTEN_MS if warten else 0
@@ -648,8 +700,7 @@ class CoHostAbruf:
         self._melden(f"{name}: Einkünfte werden geöffnet …")
         if not self._eigentuemer_waehlen(seite, name):
             # Doch das eigene Konto (es war nicht vorgewählt): kein Eintrag, kein Ordner, kein Protokoll.
-            del self.staende[name]
-            self.eigenes = name
+            self.eigene_position = self.staende.pop(name).position
             return
         umgebung = self.umgebung_fuer(name)
         auszahlungen = self._ausgezahlt_oeffnen(seite, name)
@@ -659,7 +710,9 @@ class CoHostAbruf:
                      + (f" ab {umgebung.ab:%d.%m.%Y}" if umgebung.ab else "") + ".")
         if zu_alt:
             erg.hinweise.append(f"{zu_alt} Auszahlung(en) vor dem Zeitraum nicht angesehen.")
-        if not auszahlungen:
+        if self.liste_luecke:
+            self._abweichung(erg, self.liste_luecke)
+        elif not auszahlungen:
             erg.hinweise.append("Unter „Ausgezahlt“ steht keine Auszahlung.")
         funde: dict[str, Fund] = {}
         for auszahlung in im_zeitraum:
@@ -858,14 +911,19 @@ class CoHostAbruf:
                 vorher = erg.neu
                 try:
                     grund = self.quelle._einzelrechnung(tab, zeile, umgebung, erg, eigentuemer=name)
+                except BestaetigungNoetig:
+                    raise
                 except SitzungAbgelaufen:
+                    # _einzelrechnung hält auch /account-verification und Code-Seiten für eine Anmeldeseite.
+                    if self._bestaetigung(tab):
+                        raise BestaetigungNoetig(fund.link) from None
                     raise
                 except pruefung.FremdeAdresse as fehler:
                     grund = str(fehler)
                 except Exception as fehler:  # noqa: BLE001 - eine Rechnung darf scheitern
                     grund = _airbnb._kurz(fehler)
                 if grund and grund != _airbnb.ZU_ALT and self._bestaetigung(tab):
-                    raise BestaetigungNoetig()  # Code-Frage statt Rechnung: warten, dann weiter
+                    raise BestaetigungNoetig(fund.link)  # Code-Frage statt Rechnung: warten, dann weiter
                 if grund == _airbnb.ZU_ALT:
                     zu_alt.add(fund.kennung)
                 elif grund:

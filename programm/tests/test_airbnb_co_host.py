@@ -245,8 +245,8 @@ def test_einstellung_an_ordner_je_eigentuemer_und_zweiter_lauf(tmp_path, monkeyp
     # Protokoll je Eigentümer, außerhalb der Übernahme verwaister Konten
     protokolle = pfade.datenordner() / "protokolle" / "airbnb"
     assert sorted(p.name for p in protokolle.glob("*.csv")) == ["standard.csv"]
-    assert sorted(p.name for p in (protokolle / "co-host" / "standard").glob("*.csv")) == [
-        "erika-musterfrau.csv", "juergen-beispiel.csv"]
+    dateien = sorted(p.name for p in (protokolle / "co-host" / "standard").glob("*.csv"))
+    assert [d.rsplit("-", 1)[0] for d in dateien] == ["erika-musterfrau", "juergen-beispiel"]
     # Versand: Name im Betreff
     betreffe = sorted(mail.nachricht("i@example.com", "b@example.com", s)["Subject"] for s in ziel.gesendet)
     assert betreffe == ["Beleg Airbnb EIGEN-2026-DE-0001 vom 01.10.2026",
@@ -254,7 +254,7 @@ def test_einstellung_an_ordner_je_eigentuemer_und_zweiter_lauf(tmp_path, monkeyp
                         "Beleg Airbnb MWST-2026-DE-j1 vom 02.11.2026 – Eigentümer Jürgen Beispiel"]
     text = ablauf.zusammenfassung([erg], tmp_path)
     assert "Airbnb · Co-Host Erika Musterfrau: fertig" in text
-    assert "Kontrolle: Auszahlungen nennen 1 Buchung(en), davon Rechnung geholt: 1 — ✓ passt" in text
+    assert "Kontrolle: in den Auszahlungen 1 Buchung(en) gefunden, davon Rechnung geholt: 1 — ✓ passt" in text
     assert json.loads(json.dumps(erg.als_dict(), ensure_ascii=False))["co_host"][0]["eigentuemer"] == ERIKA
     assert ablauf.exit_code([erg]) == 0 and all(e.status == "ok" for e in ergebnisse)
 
@@ -327,11 +327,15 @@ BUCHUNG_ZU_RECHNUNG = {code: f"inv{i:04d}" for i, code in enumerate(BUCHUNGEN, 1
 RECHNUNGSDATUM = {"HMTESTE003": "2025-12-30", "HMTESTE000": "2025-02-01"}  # Rechnung älter als „Belege ab“, Auszahlung aber nicht
 
 
-def _einkuenfte_html(echt: bool = False, werbung: bool = False, code_in_der_seite: bool = False) -> str:
+def _einkuenfte_html(echt: bool = False, werbung: bool = False, code_in_der_seite: bool = False,
+                     konten: list[str] | None = None, leer: str = "", mehr_text: str = "Mehr anzeigen",
+                     gesamt: bool = False) -> str:
     """``echt``: Bauart wie am echten Konto gesehen — div[role=row] mit Knopf „Show details. …“, Datum ohne
-    Jahr. ``werbung``: Hinweis-Dialog über allem. ``code_in_der_seite``: „Ausgezahlt“ zeigt die Code-Abfrage."""
-    konten = json.dumps([EIGENES, ERIKA, JUERGEN])
-    schalter = json.dumps({"echt": echt, "werbung": werbung, "code": code_in_der_seite})
+    Jahr. ``werbung``: Hinweis-Dialog über allem. ``code_in_der_seite``: „Ausgezahlt“ zeigt die Code-Abfrage.
+    ``konten``: Namen im Auswahlfenster (Platz 0 = eigenes Konto). ``leer``: „ohne_hinweis“ / „mit_hinweis“ =
+    „Ausgezahlt“ ohne Zeilen. ``mehr_text``: Beschriftung des Nachlade-Knopfs. ``gesamt``: „x von y Auszahlungen“."""
+    schalter = json.dumps({"echt": echt, "werbung": werbung, "code": code_in_der_seite, "leer": leer,
+                           "mehr": mehr_text, "gesamt": gesamt})
     daten = json.dumps({n: [[k, d, a] for k, d, a, _ in zeilen] for n, zeilen in AUSZAHLUNGEN.items()})
     return """<html><body>
 <nav><a href="#">Performance</a><a href="#">Anstehend</a><button id="ausgezahlt">Ausgezahlt</button>
@@ -339,7 +343,7 @@ def _einkuenfte_html(echt: bool = False, werbung: bool = False, code_in_der_seit
 <a href="#">Einstellungen und Dokumente</a></nav>
 <h1 id="kopf">Einkünfte</h1><main id="inhalt"></main>
 <script>
-const KONTEN = """ + konten + """, DATEN = """ + daten + """, S = """ + schalter + """;
+const KONTEN = """ + json.dumps(konten or [EIGENES, ERIKA, JUERGEN]) + """, DATEN = """ + daten + """, S = """ + schalter + r""";
 if (S.werbung) {
   const w = document.createElement("div");
   w.setAttribute("role", "dialog"); w.setAttribute("aria-modal", "true");
@@ -348,39 +352,43 @@ if (S.werbung) {
   document.body.append(w);
   w.querySelector("[aria-label=Schließen]").onclick = () => w.remove();
 }
-const gewaehlt = () => sessionStorage.getItem("gewaehlt") || KONTEN[0];
+const platz = () => +(sessionStorage.getItem("platz") || 0);
 function kopf() {
-  const n = gewaehlt();
-  document.getElementById("kopf").textContent = n === KONTEN[0] ? "Einkünfte" : "Einkünfte von " + n;
+  document.getElementById("kopf").textContent = platz() === 0 ? "Einkünfte" : "Einkünfte von " + KONTEN[platz()];
 }
 kopf();
 let alle = false;
 function liste() {
+  const inhalt = document.getElementById("inhalt");
   if (S.code) {
-    document.getElementById("inhalt").innerHTML = "<h2>Zwei-Faktor-Authentifizierung</h2><h2>Bitte bestätige deine "
-      + "Identität</h2><button>Weiter</button>";
+    inhalt.innerHTML = "<h2>Zwei-Faktor-Authentifizierung</h2><h2>Bitte bestätige deine Identität</h2>"
+      + "<button>Weiter</button>";
     return;
   }
-  const zeilen = DATEN[gewaehlt()].filter((z, i) => alle || i < 2);
+  if (S.leer) {
+    inhalt.innerHTML = S.leer === "mit_hinweis" ? "<p>Du hast noch keine Auszahlungen erhalten.</p>" : "<div role=table></div>";
+    return;
+  }
+  const alleZeilen = DATEN[KONTEN[platz()]] || [];
+  const zeilen = alleZeilen.filter((z, i) => alle || i < 2);
+  const mehrKnopf = alle ? "" : "<button id='mehr'>" + S.mehr + "</button>";
+  const summe = S.gesamt ? "<p>" + zeilen.length + " von " + alleZeilen.length + " Auszahlungen</p>" : "";
   if (S.echt) {
-    let html = "<div role=table>";
+    let html = summe + "<div role=table>";
     for (const [k, d] of zeilen) {
-      const kurz = d.replace(/ 20\\d\\d$/, "");
+      const kurz = d.replace(/ 20\d\d$/, "");
       html += "<div role=row tabindex=0><div>" + kurz + " Gesendet · Überweisung bis zum 20. Dez.</div><div>250,00 €"
         + "</div><div><button aria-label='Show details. Gesendet, " + kurz + ", 250,00 €' "
         + "data-ziel='" + k + "'></button></div></div>";
     }
-    document.getElementById("inhalt").innerHTML = html + "</div>" + (alle ? "" : "<button id='mehr'>Mehr anzeigen</button>");
+    inhalt.innerHTML = html + "</div>" + mehrKnopf;
     document.querySelectorAll("[data-ziel]").forEach(b => b.onclick = () => location.href = "/earnings/payouts/" + b.dataset.ziel);
-    const mehr = document.getElementById("mehr");
-    if (mehr) mehr.onclick = () => { alle = true; liste(); };
-    return;
+  } else {
+    let html = summe + "<table><tr><th>Status</th><th>Datum</th><th>Betrag</th><th>Ausgezahlt</th><th></th><th></th></tr>";
+    for (const [k, d, a] of zeilen) html += "<tr><td>Gesendet</td><td>" + d + "</td><td>250,00 €</td><td>250,00 €</td><td>"
+      + a + "</td><td><a href='/earnings/payouts/" + k + "' aria-label='Auszahlung öffnen'>&gt;</a></td></tr>";
+    inhalt.innerHTML = html + "</table>" + mehrKnopf;
   }
-  let html = "<table><tr><th>Status</th><th>Datum</th><th>Betrag</th><th>Ausgezahlt</th><th></th><th></th></tr>";
-  for (const [k, d, a] of zeilen) html += "<tr><td>Gesendet</td><td>" + d + "</td><td>250,00 €</td><td>250,00 €</td><td>"
-    + a + "</td><td><a href='/earnings/payouts/" + k + "' aria-label='Auszahlung öffnen'>&gt;</a></td></tr>";
-  html += "</table>" + (alle ? "" : "<button id='mehr'>Mehr anzeigen</button>");
-  document.getElementById("inhalt").innerHTML = html;
   const mehr = document.getElementById("mehr");
   if (mehr) mehr.onclick = () => { alle = true; liste(); };
 }
@@ -391,12 +399,12 @@ document.getElementById("cohost").onclick = () => {
   let html = "<h2>View co-host earnings</h2><p>Choose a co-host to see their paid and upcoming earnings and "
     + "download reports.</p>";
   KONTEN.forEach((n, i) => html += "<label><img alt=''><span>" + n + "</span><input type=radio name=k value=" + i
-    + (n === gewaehlt() ? " checked" : "") + "></label>");
+    + (i === platz() ? " checked" : "") + "></label>");
   d.innerHTML = html + "<button id='anzeigen'>Einkünfte anzeigen</button>";
   document.body.append(d);
   d.querySelector("#anzeigen").onclick = () => {
     const w = d.querySelector("input:checked");
-    sessionStorage.setItem("gewaehlt", KONTEN[+w.value]); d.remove(); kopf();
+    sessionStorage.setItem("platz", w.value); d.remove(); kopf();
     document.getElementById("inhalt").innerHTML = "";
   };
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") d.remove(); }, { once: true });
@@ -449,7 +457,8 @@ def falsches_airbnb(monkeypatch):
     if not _chromium_da():
         pytest.skip("Chromium nicht installiert")
     zustand = {"airlock": 0, "code_kommt": True, "seiten": [], "wartezeiten": [], "echt": False, "werbung": False,
-               "code_in_der_seite": 0}
+               "code_in_der_seite": 0, "konten": None, "leer": "", "mehr_text": "Mehr anzeigen", "gesamt": False,
+               "rechnung_code": 0}
     original = browser.profil_oeffnen
 
     def html(route, text):
@@ -465,11 +474,18 @@ def falsches_airbnb(monkeypatch):
                                "Identität</h2><label><input type=radio name=w>SMS</label><button>Weiter</button>"
                                "</body></html>")
         if pfad == "/earnings":
-            return html(route, _einkuenfte_html(zustand["echt"], zustand["werbung"], zustand["code_in_der_seite"] > 0))
+            return html(route, _einkuenfte_html(zustand["echt"], zustand["werbung"], zustand["code_in_der_seite"] > 0,
+                                                zustand["konten"], zustand["leer"], zustand["mehr_text"],
+                                                zustand["gesamt"]))
         if pfad.startswith("/earnings/payouts/"):
             return html(route, _auszahlung_html(pfad.rsplit("/", 1)[-1]))
         if pfad.startswith("/hosting/reservations/details/"):
             return html(route, _buchung_html(pfad.rsplit("/", 1)[-1], zustand["echt"]))
+        if pfad.startswith("/invoice/") and zustand["rechnung_code"]:
+            # (der Hinweis auf die Rechnungsnummer erspart dem Test das Warten auf sie — 20 Sekunden)
+            return html(route, "<html><body><h1>Zwei-Faktor-Authentifizierung</h1><h2>Bitte bestätige deine "
+                               "Identität</h2><p>Um die Rechnungsnummer zu sehen, bestätige dich.</p>"
+                               "<button>Weiter</button></body></html>")
         if pfad.startswith("/invoice/"):
             return html(route, _rechnung_html(pfad.rsplit("/", 1)[-1]))
         return route.fulfill(status=404, body="404")
@@ -487,7 +503,10 @@ def falsches_airbnb(monkeypatch):
         hinweis(text)
         if not zustand["code_kommt"]:
             return "zeit"
-        if zustand["code_in_der_seite"]:
+        zustand.setdefault("code_auf", []).append(urlsplit(seite.url).path)
+        if zustand["rechnung_code"]:
+            zustand["rechnung_code"] -= 1
+        elif zustand["code_in_der_seite"]:
             zustand["code_in_der_seite"] -= 1
         else:
             zustand["airlock"] -= 1
@@ -653,3 +672,60 @@ def test_code_erst_nach_mehreren_freien_pruefungen_erledigt(tmp_path, monkeypatc
     kontext = type("K", (), {"pages": [Seite()]})()
     assert abruf._auf_code_warten(kontext, Seite()) is True
     assert gesehen == [airbnb_co_host.CODE_FREI_PRUEFUNGEN + 2]  # nicht beim ersten kurzen „frei“
+
+
+def test_browser_code_erst_im_rechnungs_tab(tmp_path, falsches_airbnb):
+    """Fragt Airbnb erst beim Öffnen einer Rechnung nach dem Code: Hinweis, warten (auf der Rechnungsseite),
+    danach weiter — nicht sofort „abgelaufen“."""
+    falsches_airbnb["rechnung_code"] = 1
+    quelle, umgebung_fuer, basis, abgeliefert, _, meldungen = _browser_lauf(tmp_path)
+    ergebnisse = quelle.co_host_holen(umgebung_fuer, basis)
+    assert airbnb_co_host.CODE_HINWEIS in meldungen
+    assert falsches_airbnb["code_auf"][0].startswith("/invoice/")  # dort gewartet, wo gefragt wurde
+    assert [e.status for e in ergebnisse] == ["ok", "ok"]
+    assert sum(len(v) for v in abgeliefert.values()) == 3
+
+
+def test_browser_gleiche_namen_eindeutig(tmp_path, falsches_airbnb):
+    """Zwei Konten mit demselben Namen und ein Eigentümer, der heißt wie das eigene Konto: jeder bekommt einen
+    eigenen Schlüssel (Ordner, Protokoll); übersprungen wird nur das eigene Konto (nach Platz)."""
+    falsches_airbnb["konten"] = [EIGENES, ERIKA, ERIKA, EIGENES]
+    quelle, umgebung_fuer, basis, abgeliefert, _, meldungen = _browser_lauf(tmp_path)
+    ergebnisse = quelle.co_host_holen(umgebung_fuer, basis)
+    assert [e.eigentuemer for e in ergebnisse] == [ERIKA, f"{ERIKA} (2)", f"{EIGENES} (2)"]
+    assert all(e.status == "ok" for e in ergebnisse), [e.abweichungen for e in ergebnisse]
+    assert abgeliefert[f"{EIGENES} (2)"][0].unterordner == f"Co-Host/{EIGENES} (2)"
+    assert len(abgeliefert[f"{ERIKA} (2)"]) == 2
+
+
+def test_eindeutige_namen():
+    assert airbnb_co_host.eindeutige_namen(["A", "B", "a", "A", ""]) == [
+        ("A", "A"), ("B", "B"), ("a (2)", "a"), ("A (3)", "A"), ("", "")]
+
+
+@pytest.mark.parametrize("leer, status", [("ohne_hinweis", "unvollstaendig"), ("mit_hinweis", "ok")])
+def test_browser_leere_liste(tmp_path, falsches_airbnb, leer, status):
+    falsches_airbnb["leer"] = leer
+    quelle, umgebung_fuer, basis, *_ = _browser_lauf(tmp_path)
+    ergebnisse = quelle.co_host_holen(umgebung_fuer, basis)
+    assert [e.status for e in ergebnisse] == [status, status]
+    if status == "unvollstaendig":
+        assert "keine Zeile erkannt" in ergebnisse[0].abweichungen[0]
+
+
+def test_browser_liste_laesst_sich_nicht_nachladen(tmp_path, falsches_airbnb):
+    """Heißt „Mehr anzeigen“ anders, bleibt die Liste kurz — „2 von 3 Auszahlungen“ verrät es: Abweichung."""
+    falsches_airbnb.update(echt=True, gesamt=True, mehr_text="Ältere laden")
+    quelle, umgebung_fuer, basis, *_ = _browser_lauf(tmp_path)
+    erika, juergen = quelle.co_host_holen(umgebung_fuer, basis)
+    assert erika.status == "unvollstaendig" and any("nennt Airbnb 3 Auszahlungen" in a for a in erika.abweichungen)
+    assert juergen.status == "ok"
+
+
+def test_protokoll_je_eigentuemer_auch_ohne_lateinische_buchstaben(tmp_path):
+    konto = Konto(quelle="airbnb", name="standard", titel="")
+    einst = einstellungen.Einstellungen(belegordner=tmp_path / "B", konten=[konto])
+    a = ablauf.co_host_protokoll(einst, konto, "Иван Петров")
+    b = ablauf.co_host_protokoll(einst, konto, "Мария Иванова")
+    assert a.datei != b.datei and a.datei.parent == b.datei.parent
+    assert ablauf.co_host_protokoll(einst, konto, "Иван Петров").datei == a.datei  # stabil von Lauf zu Lauf

@@ -280,7 +280,11 @@ setzt — dann ändert sich nichts. Ist er an, holt Belegabruf nach deinen eigen
   Einstellung **„Erster Versand“**: Bei „nicht verschicken“ (Vorgabe) wird beim ersten Lauf eines
   Eigentümers nur abgelegt, gemailt wird erst, was danach neu dazukommt.
 - Die Zusammenfassung zeigt **je Eigentümer** eine eigene Zeile „Airbnb · Co-Host <Name>“: neu, schon da,
-  und ob die Zahl der Rechnungen zu den Buchungen in den Auszahlungen passt.
+  und ob zu jeder Buchung, die Belegabruf in den Auszahlungen gefunden hat, die Rechnung vorliegt. Airbnb
+  nennt je Auszahlung keine Anzahl Buchungen — eine Buchung, die gar nicht erkannt wird, fällt bei diesem
+  Vergleich also nicht auf. Gemeldet wird aber, wenn die Liste „Ausgezahlt“ leer ist, ohne dass Airbnb
+  „keine Auszahlungen“ sagt, oder wenn sie weniger Auszahlungen zeigt, als Airbnb nennt („9 von 12“).
+- Zwei Konten mit demselben Namen im Auswahlfenster bekommen getrennte Ordner („<Name> (2)“).
 - **Code-Abfrage:** Bei *Einkünfte* fragt Airbnb oft nach einem Code (Zwei-Faktor, manchmal zusätzlich eine
   PIN). Dann öffnet sich das Browserfenster sichtbar, Belegabruf meldet *„Airbnb fragt nach einem Code,
   bitte im Fenster eingeben“* und wartet bis zu 5 Minuten. Danach geht es von allein weiter. Kommt kein
@@ -288,7 +292,8 @@ setzt — dann ändert sich nichts. Ist er an, holt Belegabruf nach deinen eigen
   nächste Lauf holt nur, was fehlt.
 - Wie viel es ist, bestimmt „Belege ab“: Jede Buchung wird einzeln geöffnet, das dauert bei vielen
   Buchungen eine Weile — beim ersten Mal lieber mit „letzte 3 Monate“ anfangen.
-- Ein eigenes Protokoll je Eigentümer liegt unter `protokolle/airbnb/co-host/<konto>/`.
+- Ein eigenes Protokoll je Eigentümer liegt unter `protokolle/airbnb/co-host/<konto>/` (Dateiname aus dem
+  Namen und einem Prüfwert, damit sich auch Namen ohne lateinische Buchstaben nicht in die Quere kommen).
 - Nicht dabei: Versand direkt an die Eigentümer und eine Auswahl der Eigentümer von Hand.
 
 Gebaut ist dieser Weg nach dem Ablauf bei einer echten Co-Gastgeberin; Airbnb kann die Seiten jederzeit
@@ -426,7 +431,7 @@ sollst.
 | Deine Belege | der Belegordner aus den Einstellungen |
 | Einstellungen | Mac: `~/Library/Application Support/belegabruf/einstellungen.toml` · Windows: `%APPDATA%\belegabruf\einstellungen.toml` |
 | Anmeldungen (Browserprofile) | im selben Ordner unter `profile/` — **darf man jederzeit löschen** |
-| Protokolle (was schon geholt und verschickt ist) | im selben Ordner unter `protokolle/<anbieter>/<konto>.csv` (Airbnb Co-Host: `protokolle/airbnb/co-host/<konto>/<eigentümer>.csv`) — **nie löschen** |
+| Protokolle (was schon geholt und verschickt ist) | im selben Ordner unter `protokolle/<anbieter>/<konto>.csv` (Airbnb Co-Host: `protokolle/airbnb/co-host/<konto>/<eigentümer>-<prüfwert>.csv`) — **nie löschen** |
 | Mail-Passwort | im Passwortspeicher des Betriebssystems, nie in einer Datei |
 
 Die Einstellungsdatei ist eine Textdatei mit Erklärungen und lässt sich mit jedem Texteditor

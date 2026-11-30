@@ -320,12 +320,18 @@ def co_host_protokoll(einst: Einstellungen, konto: Konto, eigentuemer: str) -> P
     """Je Eigentümer ein eigenes Protokoll — damit erster Lauf, Zählung und Versand je Eigentümer
     stimmen. Es liegt in einem Unterordner, den die Übernahme verwaister Konten nicht ansieht:
 
-        <Datenordner>/protokolle/airbnb/co-host/<konto>/<eigentümer>.csv"""
+        <Datenordner>/protokolle/airbnb/co-host/<konto>/<eigentümer>-<prüfwert>.csv
+
+    Der Prüfwert (aus dem Ordnernamen) hält die Dateien auseinander, auch wenn ``kurzname`` zwei Namen
+    gleich macht (z. B. Namen ohne lateinische Buchstaben → beide „konto“)."""
+    import hashlib
+
     from belegabruf.quellen.airbnb_co_host import ordnername
 
     name = ordnername(eigentuemer)
+    pruefwert = hashlib.sha256(name.casefold().encode("utf-8")).hexdigest()[:8]
     datei = (pfade.datenordner() / "protokolle" / pfade.kurzname(konto.quelle) / "co-host"
-             / pfade.kurzname(konto.name) / f"{pfade.kurzname(name)}.csv")
+             / pfade.kurzname(konto.name) / f"{pfade.kurzname(name)}-{pruefwert}.csv")
     return Protokoll(konto.quelle, konto.name, einst.belegordner, datei=datei, zusatz=name)
 
 
@@ -476,7 +482,7 @@ def _block(erg: Ergebnis) -> list[str]:
             passt = "✓ passt" if erg.erwartet == erg.vorhanden else "✗ ABWEICHUNG"
             uebersicht = "Monatsübersichten nennen" if erg.quelle == "airbnb" else "Übersicht nennt"
             if erg.eigentuemer:
-                zeilen.append(f"  Kontrolle: Auszahlungen nennen {erg.erwartet} Buchung(en), "
+                zeilen.append(f"  Kontrolle: in den Auszahlungen {erg.erwartet} Buchung(en) gefunden, "
                               f"davon Rechnung geholt: {erg.vorhanden} — {passt}")
             else:
                 zeilen.append(
