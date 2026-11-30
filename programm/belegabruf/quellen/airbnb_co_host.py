@@ -47,6 +47,8 @@ from belegabruf.quellen.booking import datum_lesen as _datum_deutsch
 EINKUENFTE_PFAD = "/earnings"
 CO_HOST_ORDNER = "Co-Host"
 CODE_WARTEN_MINUTEN = 5
+#: So viele Prüfungen (etwa je Sekunde) am Stück ohne Abfrage, bis der Code als erledigt gilt.
+CODE_FREI_PRUEFUNGEN = 6
 #: So oft darf Airbnb in einem Lauf nach einem Code fragen. Die erste Frage im unsichtbaren Fenster
 #: zählt mit (dann öffnet es sich sichtbar), danach Zwei-Faktor, PIN und einmal später noch.
 HOECHSTENS_BESTAETIGUNGEN = 4
@@ -159,6 +161,9 @@ def datum_lesen(text: str) -> date | None:
 BESTAETIGUNG_UEBERSCHRIFTEN = re.compile(
     r"Zwei-Faktor|bestätige deine Identität|Two-factor|Confirm it['’]s you|Verify your identity|"
     r"Gib (?:den Code|deine PIN) ein|Enter (?:the code|your PIN)", re.I)
+#: Die Schritte danach (Code eingeben, PIN): Überschriften, die von einem Code oder einer PIN sprechen — nur auf
+#: Seiten ohne Buchung (dort heißt der Buchungscode „Bestätigungscode“).
+BESTAETIGUNG_UEBERSCHRIFTEN_SCHWACH = re.compile(r"\b(?:Code|PIN|Sicherheitscode)\b", re.I)
 
 
 def bestaetigung_erkannt(url: str, text: str, ueberschriften: list[str] | tuple[str, ...] = ()) -> bool:
@@ -167,6 +172,9 @@ def bestaetigung_erkannt(url: str, text: str, ueberschriften: list[str] | tuple[
     if any(a in pfad for a in BESTAETIGUNG_ADRESSEN):
         return True
     if any(BESTAETIGUNG_UEBERSCHRIFTEN.search(u or "") for u in ueberschriften):
+        return True
+    buchung = "/reservations/" in pfad or bool(buchungscode_finden(text or ""))
+    if not buchung and any(BESTAETIGUNG_UEBERSCHRIFTEN_SCHWACH.search(u or "") for u in ueberschriften):
         return True
     klein = " ".join((text or "").lower().split())
     # Nur, wenn die Seite weder Einkünfte noch eine Buchung zeigt (dort könnte „PIN“ oder „Code“ stehen).
@@ -383,7 +391,15 @@ class CoHostAbruf:
             if fertig(seite):
                 return True
 
-        browser.auf_mensch_warten(kontext, seite, fertig, self.basis.melden,
+        # Die Abfrage hat mehrere Schritte (SMS wählen → „Weiter“ → Code, evtl. PIN); dazwischen ist sie kurz
+        # weg (so am echten Konto gesehen). Erst wenn sie einige Prüfungen am Stück weg ist, gilt sie als erledigt.
+        frei = {"am_stueck": 0}
+
+        def stabil_fertig(s) -> bool:
+            frei["am_stueck"] = frei["am_stueck"] + 1 if fertig(s) else 0
+            return frei["am_stueck"] >= CODE_FREI_PRUEFUNGEN
+
+        browser.auf_mensch_warten(kontext, seite, stabil_fertig, self.basis.melden,
                                   hoechstens_minuten=CODE_WARTEN_MINUTEN, text=CODE_HINWEIS)
         offen = [s for s in kontext.pages if not s.is_closed()]
         if not offen:
@@ -440,10 +456,14 @@ class CoHostAbruf:
     def _bestaetigung(self, seite) -> bool:
         try:
             text = seite.inner_text("body", timeout=5000)
-            ueberschriften = seite.locator("h1, h2, h3").all_inner_texts()
+            # nur sichtbare Überschriften (Airbnb lässt Teile der Abfrage versteckt im Seitenaufbau stehen)
+            ueberschriften = seite.evaluate(
+                "() => [...document.querySelectorAll('h1, h2, h3')].filter(h => h.getClientRects().length"
+                " && getComputedStyle(h).visibility !== 'hidden').map(h => h.innerText)")
+            codefeld = seite.locator("input[autocomplete=one-time-code]:visible").count() > 0
         except Exception:  # noqa: BLE001 - Seite lädt gerade
-            text, ueberschriften = "", []
-        return bestaetigung_erkannt(seite.url, text, ueberschriften)
+            text, ueberschriften, codefeld = "", [], False
+        return codefeld or bestaetigung_erkannt(seite.url, text, ueberschriften)
 
     def _pruefen(self, seite) -> None:
         """Nach jedem Seitenwechsel: Code-Abfrage oder Anmeldeseite?"""
@@ -670,6 +690,9 @@ class CoHostAbruf:
     def _auszahlung_lesen(self, kontext, seite, name: str, auszahlung: Auszahlung) -> list[Fund]:
         """Öffnet eine Auszahlung und je Buchung „Details“ → Betrag → „Mehrwertsteuerrechnung“."""
         self._zeile_oeffnen(seite, name, auszahlung)
+        funde = self._buchungen_per_link(kontext, seite)
+        if funde is not None:
+            return funde
         details = seite.get_by_role("link", name=RE_DETAILS).or_(seite.get_by_role("button", name=RE_DETAILS))
         try:
             details.first.wait_for(timeout=WARTEN_MS)
@@ -684,6 +707,40 @@ class CoHostAbruf:
                 details = seite.get_by_role("link", name=RE_DETAILS).or_(seite.get_by_role("button", name=RE_DETAILS))
             funde.append(self._buchung_lesen(kontext, seite, details.nth(nr)))
         return funde
+
+    def _buchungen_per_link(self, kontext, seite) -> list[Fund] | None:
+        """Am echten Konto zeigt die geöffnete Auszahlung je Buchung einen Link „Details“ auf
+        ``/hosting/reservations/details/<Buchungscode>`` (neuer Tab). Diese Adressen werden der Reihe nach
+        in einem eigenen Tab geöffnet — der Einkünfte-Tab bleibt, wie er ist. None, wenn es keine gibt."""
+        links = seite.locator("a[href*='/reservations/details/']")
+        try:
+            links.first.wait_for(timeout=WARTEN_MS)
+        except Exception:  # noqa: BLE001 - dann der Weg über die Knöpfe „Details“
+            self._pruefen(seite)
+            return None
+        adressen: list[str] = []
+        for href in links.evaluate_all("l => l.map(e => e.href)"):
+            if href and href not in adressen:
+                adressen.append(href)
+        funde: list[Fund] = []
+        for href in adressen:
+            pruefung.adresse_pruefen(href, self.quelle._hosts())  # nur zu Airbnb selbst
+            browser.pause()
+            funde.append(self._buchung_lesen_adresse(kontext, href))
+        return funde
+
+    def _buchung_lesen_adresse(self, kontext, href: str) -> Fund:
+        tab = kontext.new_page()
+        try:
+            _airbnb._aufrufen(tab, href)
+            _ruhe(tab, 2500)
+            self._pruefen(tab)
+            fund = Fund(buchungscode=buchungscode_finden(href) or buchungscode_finden(tab.inner_text("body")))
+            fund.link, fund.grund = self._mwst_link(kontext, tab)
+            return fund
+        finally:
+            with contextlib.suppress(Exception):  # Tab schon zu
+                tab.close()
 
     def _zurueck_zur_auszahlung(self, seite, name: str, auszahlung: Auszahlung, anzahl: int) -> None:
         details = seite.get_by_role("link", name=RE_DETAILS).or_(seite.get_by_role("button", name=RE_DETAILS))

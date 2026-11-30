@@ -613,3 +613,43 @@ def test_code_abfrage_in_der_seite_erkannt():
     assert airbnb_co_host.bestaetigung_erkannt(f"{ADRESSE}/earnings/1/paid", text,
                                                ["Ausgezahlt", "Zwei-Faktor-Authentifizierung"])
     assert not airbnb_co_host.bestaetigung_erkannt(f"{ADRESSE}/earnings/1/paid", "Ausgezahlt", ["Ausgezahlt"])
+    for schritt in ["Gib den Code ein, den wir dir geschickt haben", "PIN eingeben", "Sicherheitscode eingeben"]:
+        assert airbnb_co_host.bestaetigung_erkannt(f"{ADRESSE}/earnings/1/paid", "Ausgezahlt", [schritt])
+    # Buchungsseite: „Bestätigungscode“ ist dort der Buchungscode, keine Abfrage
+    assert not airbnb_co_host.bestaetigung_erkannt(f"{ADRESSE}/hosting/reservations/details/x", "Bestätigungscode",
+                                                   ["Bestätigungscode"])
+    assert not airbnb_co_host.bestaetigung_erkannt(f"{ADRESSE}/x", "Bestätigung H M T E S T 0 0 0 1", ["Code"])
+
+
+def test_code_erst_nach_mehreren_freien_pruefungen_erledigt(tmp_path, monkeypatch):
+    """Zwischen den Schritten (SMS wählen → Code → PIN) ist die Abfrage kurz weg: erst mehrere freie
+    Prüfungen am Stück zählen als erledigt."""
+    quelle = airbnb.Airbnb(Konto("airbnb", "standard"), tmp_path / "profil")
+    meldungen: list[str] = []
+    basis = Umgebung(bekannt=lambda s: False, abliefern=None, vorhandene_datei=lambda s: None, melden=meldungen.append)
+    abruf = airbnb_co_host.CoHostAbruf(quelle, lambda n: basis, basis)
+    folge = iter([True, False, True, True, False] + [False] * 20)  # True = Abfrage sichtbar
+    monkeypatch.setattr(abruf, "_bestaetigung", lambda s: next(folge))
+
+    class Seite:
+        url = f"{ADRESSE}/earnings/1/paid"
+
+        def bring_to_front(self):
+            pass
+
+        def is_closed(self):
+            return False
+
+    gesehen = []
+
+    def warten(kontext, seite, fertig, hinweis, hoechstens_minuten=15, text=None):
+        for nr in range(25):
+            if fertig(seite):
+                gesehen.append(nr)
+                return "erkannt"
+        return "zeit"
+
+    monkeypatch.setattr(browser, "auf_mensch_warten", warten)
+    kontext = type("K", (), {"pages": [Seite()]})()
+    assert abruf._auf_code_warten(kontext, Seite()) is True
+    assert gesehen == [airbnb_co_host.CODE_FREI_PRUEFUNGEN + 2]  # nicht beim ersten kurzen „frei“
