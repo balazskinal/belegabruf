@@ -72,8 +72,8 @@ RE_AUSGEZAHLT = re.compile(r"^\s*(?:Ausgezahlt|Paid)\s*$", re.I)
 RE_MEHR = re.compile(r"^\s*(?:Mehr\s+anzeigen|Weitere\s+anzeigen|Mehr\s+laden|Show\s+more|Load\s+more)\s*$", re.I)
 RE_SCHLIESSEN = re.compile(r"^\s*(?:Schließen|Close|Nicht jetzt|Not now|Später|Later)\s*$", re.I)
 #: So sagt Airbnb, dass es (noch) keine Auszahlung gibt — nur dann ist eine leere Liste in Ordnung.
-RE_LEER = re.compile(r"keine Auszahlungen|noch keine|Keine Einkünfte|nichts ausgezahlt|No payouts|"
-                     r"no paid earnings|nothing to show|haven['’]t been paid", re.I)
+RE_LEER = re.compile(r"noch keine Auszahlung|keine Auszahlungen (?:erhalten|vorhanden)|bisher nichts ausgezahlt|"
+                     r"no payouts yet|haven['’]t received any payouts|you have no payouts", re.I)
 #: „9 von 9 Auszahlungen“ unter „Ausgezahlt“ (so am echten Konto) — zeigt, ob die Liste vollständig ist.
 RE_GESAMT = re.compile(r"(\d+)\s+(?:von|of)\s+(\d+)\s+(?:Auszahlung|payout)", re.I)
 RE_DETAILS = re.compile(r"^\s*(?:Details(?:\s+anzeigen)?|View\s+details|Show\s+details)\s*$", re.I)
@@ -411,6 +411,8 @@ class CoHostAbruf:
         # Steht die Frage in diesem Tab (/airlock oder mitten in „Ausgezahlt“), hier bleiben — ein Neuladen
         # würde sie verstecken. Sonst kam sie in einem anderen Tab (Rechnung): deren Adresse hier öffnen
         # (sonst „Einkünfte“); fragt Airbnb dann nicht mehr, ist nichts zu tun.
+        if adresse and not pruefung.adresse_erlaubt(adresse, self.quelle._hosts()):
+            adresse = ""  # nur Airbnb selbst öffnen
         if fertig(seite):
             with contextlib.suppress(Exception):  # die Prüfung unten entscheidet
                 _airbnb._aufrufen(seite, adresse or self.quelle._adresse() + EINKUENFTE_PFAD)
@@ -659,7 +661,11 @@ class CoHostAbruf:
         except Exception:  # noqa: BLE001
             text = ""
         gesamt = RE_GESAMT.search(text)
-        if not auszahlungen and not RE_LEER.search(text):
+        try:  # der Leer-Hinweis zählt nur im Inhaltsbereich (nicht in einem Banner oben)
+            bereich = seite.locator("main, [role=main]").first.inner_text(timeout=3000)
+        except Exception:  # noqa: BLE001 - kein Inhaltsbereich: dann kein Leer-Hinweis
+            bereich = ""
+        if not auszahlungen and not RE_LEER.search(bereich):
             self.liste_luecke = ("Unter „Ausgezahlt“ wurde keine Zeile erkannt und auch kein Hinweis „keine "
                                  "Auszahlungen“ — vielleicht hat Airbnb die Seite geändert.")
         elif gesamt and int(gesamt.group(2)) > len(auszahlungen) and not zeitraum_erreicht:
@@ -782,15 +788,30 @@ class CoHostAbruf:
             funde.append(self._buchung_lesen_adresse(kontext, href))
         return funde
 
+    @contextlib.contextmanager
+    def _code_frage_mit_adresse(self, tab, adresse: str):
+        """Für eine Seite in einem eigenen Tab: Fragt Airbnb dort nach dem Code, wird mit der Adresse gemeldet,
+        damit im sichtbaren Tab genau dort gewartet wird (sonst wäre „Einkünfte“ frei und es gäbe weder Hinweis
+        noch Warten). Hält ``_einzelrechnung`` o. Ä. die Code-Seite für eine Anmeldeseite, zählt sie trotzdem."""
+        try:
+            yield
+        except BestaetigungNoetig as frage:
+            raise BestaetigungNoetig(frage.adresse or adresse) from None
+        except SitzungAbgelaufen:
+            if self._bestaetigung(tab):
+                raise BestaetigungNoetig(adresse) from None
+            raise
+
     def _buchung_lesen_adresse(self, kontext, href: str) -> Fund:
         tab = kontext.new_page()
         try:
-            _airbnb._aufrufen(tab, href)
-            _ruhe(tab, 2500)
-            self._pruefen(tab)
-            fund = Fund(buchungscode=buchungscode_finden(href) or buchungscode_finden(tab.inner_text("body")))
-            fund.link, fund.grund = self._mwst_link(kontext, tab)
-            return fund
+            with self._code_frage_mit_adresse(tab, href):
+                _airbnb._aufrufen(tab, href)
+                _ruhe(tab, 2500)
+                self._pruefen(tab)
+                fund = Fund(buchungscode=buchungscode_finden(href) or buchungscode_finden(tab.inner_text("body")))
+                fund.link, fund.grund = self._mwst_link(kontext, tab)
+                return fund
         finally:
             with contextlib.suppress(Exception):  # Tab schon zu
                 tab.close()
@@ -813,13 +834,18 @@ class CoHostAbruf:
     def _buchung_lesen(self, kontext, seite, details) -> Fund:
         """„Details“ (Bestätigung) → auf den Betrag klicken → Dialog „Einkünfte“ → Link der Rechnung."""
         ziel = self._klicken(kontext, seite, details)
+        # Im selben Tab braucht es keine Adresse: dort steht die Frage dann ohnehin.
+        adresse = ziel.url if ziel is not seite else ""
         try:
-            ziel.wait_for_load_state("domcontentloaded", timeout=WARTEN_MS)
-            _ruhe(ziel, 2500)
-            self._pruefen(ziel)
-            fund = Fund(buchungscode=buchungscode_finden(ziel.inner_text("body")))
-            fund.link, fund.grund = self._mwst_link(kontext, ziel)
-            return fund
+            with contextlib.ExitStack() as stapel:
+                if adresse:
+                    stapel.enter_context(self._code_frage_mit_adresse(ziel, adresse))
+                ziel.wait_for_load_state("domcontentloaded", timeout=WARTEN_MS)
+                _ruhe(ziel, 2500)
+                self._pruefen(ziel)
+                fund = Fund(buchungscode=buchungscode_finden(ziel.inner_text("body")))
+                fund.link, fund.grund = self._mwst_link(kontext, ziel)
+                return fund
         finally:
             if ziel is not seite:
                 with contextlib.suppress(Exception):  # Tab schon zu

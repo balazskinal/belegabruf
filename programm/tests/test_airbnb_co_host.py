@@ -338,7 +338,7 @@ def _einkuenfte_html(echt: bool = False, werbung: bool = False, code_in_der_seit
                            "mehr": mehr_text, "gesamt": gesamt})
     daten = json.dumps({n: [[k, d, a] for k, d, a, _ in zeilen] for n, zeilen in AUSZAHLUNGEN.items()})
     return """<html><body>
-<nav><a href="#">Performance</a><a href="#">Anstehend</a><button id="ausgezahlt">Ausgezahlt</button>
+<div id="banner"></div><nav><a href="#">Performance</a><a href="#">Anstehend</a><button id="ausgezahlt">Ausgezahlt</button>
 <a href="#">Berichte</a><button id="cohost">Als Co-Gastgeber:in ansehen</button>
 <a href="#">Einstellungen und Dokumente</a></nav>
 <h1 id="kopf">Einkünfte</h1><main id="inhalt"></main>
@@ -363,6 +363,12 @@ function liste() {
   if (S.code) {
     inhalt.innerHTML = "<h2>Zwei-Faktor-Authentifizierung</h2><h2>Bitte bestätige deine Identität</h2>"
       + "<button>Weiter</button>";
+    return;
+  }
+  if (S.leer === "banner") {  // Banner oben spricht von „noch keine Auszahlung“, die Liste selbst ist unbekannt
+    document.getElementById("banner").textContent = "Tipp: Du hast noch keine Auszahlungsmethode für Euro? "
+      + "Du hast noch keine Auszahlung in USD erhalten.";
+    inhalt.innerHTML = "<div role=table><div>neue Bauart, nicht erkannt</div></div>";
     return;
   }
   if (S.leer) {
@@ -458,7 +464,7 @@ def falsches_airbnb(monkeypatch):
         pytest.skip("Chromium nicht installiert")
     zustand = {"airlock": 0, "code_kommt": True, "seiten": [], "wartezeiten": [], "echt": False, "werbung": False,
                "code_in_der_seite": 0, "konten": None, "leer": "", "mehr_text": "Mehr anzeigen", "gesamt": False,
-               "rechnung_code": 0}
+               "rechnung_code": 0, "buchung_code": 0}
     original = browser.profil_oeffnen
 
     def html(route, text):
@@ -479,6 +485,9 @@ def falsches_airbnb(monkeypatch):
                                                 zustand["gesamt"]))
         if pfad.startswith("/earnings/payouts/"):
             return html(route, _auszahlung_html(pfad.rsplit("/", 1)[-1]))
+        if pfad.startswith("/hosting/reservations/details/") and zustand["buchung_code"]:
+            return html(route, "<html><body><h1>Zwei-Faktor-Authentifizierung</h1><h2>Bitte bestätige deine "
+                               "Identität</h2><button>Weiter</button></body></html>")
         if pfad.startswith("/hosting/reservations/details/"):
             return html(route, _buchung_html(pfad.rsplit("/", 1)[-1], zustand["echt"]))
         if pfad.startswith("/invoice/") and zustand["rechnung_code"]:
@@ -504,7 +513,9 @@ def falsches_airbnb(monkeypatch):
         if not zustand["code_kommt"]:
             return "zeit"
         zustand.setdefault("code_auf", []).append(urlsplit(seite.url).path)
-        if zustand["rechnung_code"]:
+        if zustand["buchung_code"]:
+            zustand["buchung_code"] -= 1
+        elif zustand["rechnung_code"]:
             zustand["rechnung_code"] -= 1
         elif zustand["code_in_der_seite"]:
             zustand["code_in_der_seite"] -= 1
@@ -703,7 +714,8 @@ def test_eindeutige_namen():
         ("A", "A"), ("B", "B"), ("a (2)", "a"), ("A (3)", "A"), ("", "")]
 
 
-@pytest.mark.parametrize("leer, status", [("ohne_hinweis", "unvollstaendig"), ("mit_hinweis", "ok")])
+@pytest.mark.parametrize("leer, status", [("ohne_hinweis", "unvollstaendig"), ("mit_hinweis", "ok"),
+                                          ("banner", "unvollstaendig")])
 def test_browser_leere_liste(tmp_path, falsches_airbnb, leer, status):
     falsches_airbnb["leer"] = leer
     quelle, umgebung_fuer, basis, *_ = _browser_lauf(tmp_path)
@@ -729,3 +741,27 @@ def test_protokoll_je_eigentuemer_auch_ohne_lateinische_buchstaben(tmp_path):
     b = ablauf.co_host_protokoll(einst, konto, "Мария Иванова")
     assert a.datei != b.datei and a.datei.parent == b.datei.parent
     assert ablauf.co_host_protokoll(einst, konto, "Иван Петров").datei == a.datei  # stabil von Lauf zu Lauf
+
+
+def test_browser_code_erst_auf_der_buchungsseite(tmp_path, falsches_airbnb):
+    """Fragt Airbnb erst auf der Buchungsseite (eigener Tab) nach dem Code: Hinweis, dort warten, danach weiter."""
+    falsches_airbnb["buchung_code"] = 1
+    quelle, umgebung_fuer, basis, abgeliefert, _, meldungen = _browser_lauf(tmp_path)
+    ergebnisse = quelle.co_host_holen(umgebung_fuer, basis)
+    assert airbnb_co_host.CODE_HINWEIS in meldungen
+    assert falsches_airbnb["code_auf"][0].startswith("/hosting/reservations/details/")
+    assert [e.status for e in ergebnisse] == ["ok", "ok"]
+    assert sum(len(v) for v in abgeliefert.values()) == 3
+
+
+def test_code_warten_oeffnet_nur_airbnb(tmp_path, monkeypatch):
+    quelle = airbnb.Airbnb(Konto("airbnb", "standard"), tmp_path / "profil")
+    basis = Umgebung(bekannt=lambda s: False, abliefern=None, vorhandene_datei=lambda s: None, melden=lambda t: None)
+    abruf = airbnb_co_host.CoHostAbruf(quelle, lambda n: basis, basis)
+    monkeypatch.setattr(abruf, "_bestaetigung", lambda s: False)
+    aufgerufen = []
+    monkeypatch.setattr(airbnb, "_aufrufen", lambda seite, url: aufgerufen.append(url))
+    seite = type("S", (), {"url": f"{ADRESSE}/earnings", "bring_to_front": lambda self: None,
+                           "wait_for_timeout": lambda self, ms: None})()
+    assert abruf._auf_code_warten(None, seite, "https://andere.example/hosting/reservations/details/x") is True
+    assert aufgerufen == [f"{ADRESSE}/earnings"]
