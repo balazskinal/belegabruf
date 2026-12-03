@@ -292,6 +292,11 @@ setzt — dann ändert sich nichts. Ist er an, holt Belegabruf nach deinen eigen
   nächste Lauf holt nur, was fehlt.
 - Wie viel es ist, bestimmt „Belege ab“: Jede Buchung wird einzeln geöffnet, das dauert bei vielen
   Buchungen eine Weile — beim ersten Mal lieber mit „letzte 3 Monate“ anfangen.
+- Findet Belegabruf den Punkt „Als Co-Gastgeber:in ansehen“ nicht (auch nicht in anderer Schreibweise oder
+  hinter einem eingeklappten Menü), schreibt es eine Beschreibung der Seite nach
+  `protokolle/airbnb/co-host/diagnose-<Datum>.txt` und nennt den Pfad in der Zusammenfassung. Darin stehen
+  nur Airbnb-Menübegriffe, die Fenstergröße und der Pfad der Adresse — Namen, Beträge und Codes sind
+  ersetzt. Diese Datei kannst du schicken, wenn du dich deswegen meldest.
 - Ein eigenes Protokoll je Eigentümer liegt unter `protokolle/airbnb/co-host/<konto>/` (Dateiname aus dem
   Namen und einem Prüfwert, damit sich auch Namen ohne lateinische Buchstaben nicht in die Quere kommen).
 - Nicht dabei: Versand direkt an die Eigentümer und eine Auswahl der Eigentümer von Hand.

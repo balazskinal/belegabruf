@@ -38,7 +38,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 
-from belegabruf import browser, pruefung
+from belegabruf import __version__, browser, pfade, pruefung
 from belegabruf.quellen import airbnb as _airbnb
 from belegabruf.quellen.basis import Ergebnis, SitzungAbgelaufen, Umgebung
 from belegabruf.quellen.booking import MONATE as MONATSKUERZEL
@@ -47,6 +47,8 @@ from belegabruf.quellen.booking import datum_lesen as _datum_deutsch
 EINKUENFTE_PFAD = "/earnings"
 CO_HOST_ORDNER = "Co-Host"
 CODE_WARTEN_MINUTEN = 5
+#: Fenstergröße für den Co-Host-Teil: breit genug, dass Airbnb die linke Leiste unter „Einkünfte“ zeigt.
+FENSTER_BREITE, FENSTER_HOEHE = 1440, 960
 #: So viele Prüfungen (etwa je Sekunde) am Stück ohne Abfrage, bis der Code als erledigt gilt.
 CODE_FREI_PRUEFUNGEN = 6
 #: So oft darf Airbnb in einem Lauf nach einem Code fragen. Die erste Frage im unsichtbaren Fenster
@@ -65,7 +67,7 @@ CODE_ABGELAUFEN = ("Airbnb hat für die Co-Host-Rechnungen nach einem Code gefra
 ANZEIGE_ALLGEMEIN = "Co-Host"
 
 # ── Texte auf der Seite (deutsch und englisch) ──────────────────────────────
-RE_CO_HOST_LINK = re.compile(r"Als\s+Co-?Gastgeber\S*\s+ansehen|View\s+as\s+(?:a\s+)?co-?host", re.I)
+RE_CO_HOST_LINK = re.compile(r"Als\s+Co-?Gastgeber\S*\s+an(?:sehen|zeigen)|View\s+as\s+(?:a\s+)?co-?host", re.I)
 RE_DIALOG = re.compile(r"co-?host|Co-?Gastgeber", re.I)
 RE_EINKUENFTE_ANZEIGEN = re.compile(r"^\s*(?:Einkünfte\s+anzeigen|View\s+earnings|Show\s+earnings)\s*$", re.I)
 RE_AUSGEZAHLT = re.compile(r"^\s*(?:Ausgezahlt|Paid)\s*$", re.I)
@@ -114,6 +116,25 @@ class SchrittFehlt(Exception):
 
 
 # ── Reine Hilfen (ohne Browser, getestet) ────────────────────────────────────
+
+
+def menuetext(text: str) -> str:
+    """Text eines Menüpunkts vergleichbar machen: Unicode vereinheitlichen, weiche Trennstriche und
+    unsichtbare Zeichen weg, alle Bindestrich-Arten (z. B. geschützter Bindestrich U+2011) zu „-“,
+    Leerraum zusammenfassen, Kleinschreibung."""
+    text = unicodedata.normalize("NFKC", text or "")
+    text = re.sub(r"[\u00ad\u200b-\u200d\u2060\ufeff]", "", text)
+    text = re.sub(r"[\u2010-\u2015\u2212]", "-", text)
+    return " ".join(text.split()).casefold()
+
+
+#: Der Menüpunkt zur Co-Gastgeber-Ansicht, wie auch immer geschrieben: „Als Co-Gastgeber:in ansehen“,
+#: „… Co-Gastgeberin …“, „Co-Gastgeber*in“, „anzeigen“, englisch „View as co-host“ oder „Co-host earnings“.
+RE_CO_HOST_PUNKT = re.compile(r"\bco-? ?(?:gastgeber|host)")
+
+
+def ist_co_host_punkt(text: str) -> bool:
+    return bool(RE_CO_HOST_PUNKT.search(menuetext(text)))
 
 
 def _ruhe(seite, ms: int) -> None:
@@ -355,6 +376,160 @@ _ZEILE_KLICKEN_JS = "n => {" + _ZEILEN_FINDEN + """
 }"""
 
 
+# ── Diagnose, wenn der Menüpunkt fehlt (datenschutzsicher) ───────────────────
+
+#: Nur diese Wörter (Airbnb-Menübegriffe, deutsch und englisch) stehen im Klartext in der Diagnose-Datei.
+#: Alles andere wird zu „…“ — so kommen keine Namen, Inseratstitel, Beträge oder Codes hinein.
+DIAGNOSE_WOERTER = frozenset(menuetext(w) for w in [
+    "Einkünfte", "Performance", "Anstehend", "Ausgezahlt", "Berichte", "Als", "Co-Gastgeber:in", "Co-Gastgeberin",
+    "Co-Gastgeber*in", "Co-Gastgeber", "Co-Gastgeber_in", "Gastgeber", "Gastgeberin", "Gastgeber:in", "ansehen",
+    "anzeigen", "Einstellungen", "und", "Dokumente", "Steuerdokumente", "Zurück", "Weiter", "Menü", "Schließen",
+    "Hilfe", "Feedback", "geben", "exportieren", "CSV", "Alle", "Inserate", "Inserat", "Zeiträume", "Arten", "von",
+    "Einkünften", "Auszahlungsmethoden", "Auszahlungen", "Auszahlung", "Heute", "Kalender", "Nachrichten", "Profil",
+    "Konto", "wechseln", "Mehr", "Tipps", "Details", "Entdecke", "Möglichkeiten", "Show", "View", "as", "co-host",
+    "cohost", "host", "hosting", "earnings", "Earnings", "upcoming", "paid", "reports", "settings", "and",
+    "documents", "menu", "back", "next", "close", "help", "listings", "all", "messages", "calendar", "today",
+    "switch", "account", "more", "details", "Navigation", "Seitenleiste", "sidebar", "In", "den", "Reisemodus",
+    "wechseln", "Reisemodus", "Einblicke", "Benachrichtigungen", "Abmelden", "Startseite", "Zur", "Startseite",
+    "Gastgeber-Modus", "Erlebnisse", "Unterkünfte", "Dienstleistungen", "Inbox", "Überblick", "Übersicht",
+    "Dashboard", "Insights", "Auswählen", "auswählen", "choose", "co-hosts", "co-gastgeber:innen",
+    "Co-Gastgeber:innen", "Gastgeber:innen"
+])
+#: Pfadteile der Adresse, die im Klartext stehen dürfen.
+DIAGNOSE_PFADTEILE = frozenset({"earnings", "paid", "upcoming", "reports", "performance", "airlock",
+                                "account-verification", "hosting", "reservations", "details", "co-host",
+                                "cohost", "settings", "documents", "users", "show", "dashboard", "today"})
+_DIAGNOSE_JS = r"""() => {
+  const sichtbar = e => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+  const auswahl = '[data-testid*=navigation], nav a, nav button, aside a, aside button, a, button, '
+    + '[role=button], [role=link], [role=tab], [role=menuitem], [role=navigation], h1, h2';
+  const punkte = [...new Set(document.querySelectorAll(auswahl))].filter(sichtbar).slice(0, 200).map(e => ({
+    tag: e.tagName.toLowerCase(), rolle: e.getAttribute('role') || '', testid: e.getAttribute('data-testid') || '',
+    offen: e.getAttribute('aria-expanded') || '', text: (e.innerText || '').slice(0, 120),
+    aria: (e.getAttribute('aria-label') || '').slice(0, 120), in_dialog: !!e.closest('[role=dialog]')}));
+  return {pfad: location.pathname, breite: innerWidth, hoehe: innerHeight, pixel: devicePixelRatio,
+          dialoge: document.querySelectorAll('[role=dialog]').length, punkte};
+}"""
+
+
+def _diagnose_wort(wort: str) -> str:
+    roh = wort.strip(".,;()„“\"'!?·|›»<>[]{}")
+    if not roh:
+        return ""
+    if re.fullmatch(r"\d+", roh):
+        return "<Zahl>"
+    if roh in {"€", "$", "EUR"}:
+        return ""
+    if re.fullmatch(r"[\d.,]+\s?€?|€[\d.,]+", roh) or "€" in roh or "$" in roh:
+        return "<Betrag>" if re.search(r"\d", roh) else "…"
+    norm = menuetext(roh)
+    if norm not in DIAGNOSE_WOERTER:
+        return "…"
+    besondere = sorted({f"U+{ord(z):04X}" for z in unicodedata.normalize("NFC", roh)
+                        if not (z.isascii() or z in "äöüÄÖÜß")})
+    return norm + (f"[{' '.join(besondere)}]" if besondere else "")
+
+
+def diagnose_maskieren(text: str) -> str:
+    """Text für die Diagnose: nur Wörter aus DIAGNOSE_WOERTER, Zahlen als <Zahl>, Beträge als <Betrag>, Rest „…“."""
+    woerter = [_diagnose_wort(w) for w in (text or "").split()]
+    return re.sub(r"(?:… ?){2,}", "… ", " ".join(w for w in woerter if w)).strip()
+
+
+def _diagnose_pfad(pfad: str) -> str:
+    teile = []
+    for teil in (pfad or "").split("/"):
+        if not teil:
+            continue
+        teile.append(teil if teil in DIAGNOSE_PFADTEILE else ("<Zahl>" if teil.isdigit() else "…"))
+    return "/" + "/".join(teile)
+
+
+def diagnose_text(daten: dict, grund: str, zeitpunkt: str = "") -> str:
+    """Die Diagnose als Text (rein, ohne Browser — getestet)."""
+    zeilen = [
+        f"Belegabruf {__version__} — Diagnose Airbnb Co-Host",
+        f"Grund: {grund}",
+        f"Zeitpunkt: {zeitpunkt}",
+        "Diese Datei enthält nur Airbnb-Menübegriffe; Namen, Beträge und Codes sind als …, <Betrag>, <Zahl> ersetzt.",
+        "",
+        f"Adresse (nur Pfad): {_diagnose_pfad(str(daten.get('pfad', '')))}",
+        f"Fenster: {int(daten.get('breite') or 0)} x {int(daten.get('hoehe') or 0)}, "
+        f"Pixelverhältnis {daten.get('pixel') or '?'}",
+        f"Offene Dialoge: {int(daten.get('dialoge') or 0)}",
+        "",
+        "Sichtbare Navigationspunkte, Knöpfe, Links und Überschriften:",
+    ]
+    gesehen: set[str] = set()
+    for punkt in daten.get("punkte") or []:
+        testid = re.sub(r"\d", "9", re.sub(r"[^a-z0-9_-]", "", str(punkt.get("testid", "")).lower()))[:60]
+        teile = [f"{punkt.get('tag', '?')}" + (f"[{punkt.get('rolle')}]" if punkt.get("rolle") else "")]
+        if testid:
+            teile.append(f"testid={testid}")
+        if punkt.get("offen"):
+            teile.append(f"aufgeklappt={punkt['offen']}")
+        if punkt.get("in_dialog"):
+            teile.append("im Dialog")
+        teile.append(f"„{diagnose_maskieren(str(punkt.get('text', '')))}“")
+        if punkt.get("aria"):
+            teile.append(f"aria „{diagnose_maskieren(str(punkt['aria']))}“")
+        zeile = "  " + " ".join(teile)
+        if zeile not in gesehen:
+            gesehen.add(zeile)
+            zeilen.append(zeile)
+    return "\n".join(zeilen) + "\n"
+
+
+def diagnose_schreiben(seite, grund: str):
+    """Schreibt die Diagnose in den Protokollordner und gibt den Pfad zurück (None, wenn es nicht geht)."""
+    from datetime import datetime
+
+    try:
+        daten = seite.evaluate(_DIAGNOSE_JS)
+        jetzt = datetime.now()
+        ordner = pfade.datenordner() / "protokolle" / "airbnb" / "co-host"
+        ordner.mkdir(parents=True, exist_ok=True)
+        datei = ordner / f"diagnose-{jetzt:%Y-%m-%d_%H%M%S}.txt"
+        datei.write_text(diagnose_text(daten, grund, jetzt.isoformat(timespec="seconds")), encoding="utf-8")
+        return datei
+    except Exception:  # noqa: BLE001 - die Diagnose darf den Lauf nie aufhalten
+        return None
+
+
+# Sucht den Menüpunkt zur Co-Gastgeber-Ansicht in allen sichtbaren Navigationspunkten, Knöpfen und Links
+# (auch den Beschriftungen der linken Leiste, data-testid=sidebar-navigation-row-label, so am echten Konto),
+# normalisiert wie ``menuetext``. Markiert den anklickbaren Teil mit data-belegabruf="co-host".
+_CO_HOST_SUCHEN_JS = r"""() => {
+  const norm = t => (t || '').normalize('NFKC').replace(/[\u00ad\u200b-\u200d\u2060\ufeff]/g, '')
+    .replace(/[\u2010-\u2015\u2212]/g, '-').replace(/\s+/g, ' ').trim().toLowerCase();
+  const passt = t => /\bco-? ?(gastgeber|host)/.test(norm(t));
+  const sichtbar = e => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+  document.querySelectorAll('[data-belegabruf=co-host]').forEach(e => e.removeAttribute('data-belegabruf'));
+  const auswahl = '[data-testid*=navigation], nav a, nav button, aside a, aside button, a, button, '
+    + '[role=button], [role=link], [role=tab], [role=menuitem], [role=option]';
+  const treffer = [...document.querySelectorAll(auswahl)]
+    .filter(e => !e.closest('[role=dialog]') && sichtbar(e))
+    .filter(e => passt(e.innerText) || passt(e.getAttribute('aria-label')))
+    .filter(e => (e.innerText || '').length < 80);
+  if (!treffer.length) return false;
+  const innerster = treffer.find(e => !treffer.some(a => a !== e && e.contains(a))) || treffer[0];
+  const ziel = innerster.closest('a, button, [role=button], [role=link], [role=tab], [role=menuitem]') || innerster;
+  ziel.setAttribute('data-belegabruf', 'co-host');
+  return true;
+}"""
+
+# Eingeklappte Navigation (schmales Fenster) aufklappen: ein Knopf „Menü“/„Navigation“ mit aria-expanded=false.
+_MENUE_AUFKLAPPEN_JS = r"""() => {
+  const k = [...document.querySelectorAll('button, [role=button]')].find(e =>
+    e.getAttribute('aria-expanded') === 'false'
+    && /men(u|ü)|navigation|seitenleiste|sidebar/i.test(
+      (e.getAttribute('aria-label') || '') + ' ' + (e.innerText || '')));
+  if (!k) return false;
+  k.click();
+  return true;
+}"""
+
+
 class CoHostAbruf:
     """Holt für jedes Konto im Auswahlfenster (außer dem eigenen) die Mehrwertsteuerrechnungen."""
 
@@ -502,17 +677,47 @@ class CoHostAbruf:
             raise SitzungAbgelaufen()
 
     def _einkuenfte_oeffnen(self, seite):
-        _airbnb._aufrufen(seite, self.quelle._adresse() + EINKUENFTE_PFAD)
+        """„Einkünfte“ öffnen und den Menüpunkt „Als Co-Gastgeber:in ansehen“ finden. Robust gegen: Landen auf
+        einer anderen Seite (z. B. Startseite nach dem Code), langsames Laden, Hinweis-Dialoge, eingeklappte
+        Navigation und abweichende Schreibweisen. Klappt es nicht, schreibt es eine Diagnose-Datei."""
+        with contextlib.suppress(Exception):  # breites Fenster: die linke Leiste klappt nicht zum Menü ein
+            seite.set_viewport_size({"width": FENSTER_BREITE, "height": FENSTER_HOEHE})
+        ziel = self.quelle._adresse() + EINKUENFTE_PFAD
+        _airbnb._aufrufen(seite, ziel)
         _ruhe(seite, 1500)
         self._pruefen(seite)
-        self._werbung_schliessen(seite)
-        link = self._element(seite, RE_CO_HOST_LINK)
-        try:
-            link.wait_for(timeout=WARTEN_MS)
-        except Exception:  # noqa: BLE001
-            self._pruefen(seite)
-            raise SchrittFehlt("„Als Co-Gastgeber:in ansehen“ unter „Einkünfte“ nicht gefunden.") from None
-        return link
+        neu_geoeffnet = aufgeklappt = False
+        gewartet = 0
+        while True:
+            self._werbung_schliessen(seite)
+            link = self._element(seite, RE_CO_HOST_LINK)
+            if self._sichtbar(link):
+                return link
+            if seite.evaluate(_CO_HOST_SUCHEN_JS):
+                return seite.locator("[data-belegabruf=co-host]").first
+            pfad = seite.url.split("?")[0].split("#")[0]
+            if not neu_geoeffnet and EINKUENFTE_PFAD not in pfad and gewartet >= min(3000, WARTEN_MS // 2):
+                neu_geoeffnet = True  # z. B. auf der Startseite gelandet: „Einkünfte“ noch einmal öffnen
+                _airbnb._aufrufen(seite, ziel)
+                _ruhe(seite, 1500)
+                self._pruefen(seite)
+                continue
+            if not aufgeklappt and gewartet >= min(5000, WARTEN_MS // 2):
+                aufgeklappt = bool(seite.evaluate(_MENUE_AUFKLAPPEN_JS))
+                if aufgeklappt:
+                    _ruhe(seite, 1000)
+                    continue
+            if gewartet >= WARTEN_MS:
+                break
+            if gewartet % 5000 == 0:
+                self._pruefen(seite)
+            seite.wait_for_timeout(1000)
+            gewartet += 1000
+        self._pruefen(seite)
+        datei = diagnose_schreiben(seite, "Menüpunkt „Als Co-Gastgeber:in ansehen“ nicht gefunden")
+        hinweis = (f" Eine Beschreibung der Seite (ohne Namen, Beträge und Codes) liegt in {pfade.anzeigepfad(datei)}"
+                   " — bitte diese Datei mitschicken, wenn du dich deswegen meldest.") if datei else ""
+        raise SchrittFehlt("„Als Co-Gastgeber:in ansehen“ unter „Einkünfte“ nicht gefunden." + hinweis)
 
     @staticmethod
     def _werbung_schliessen(seite) -> None:

@@ -329,18 +329,30 @@ RECHNUNGSDATUM = {"HMTESTE003": "2025-12-30", "HMTESTE000": "2025-02-01"}  # Rec
 
 def _einkuenfte_html(echt: bool = False, werbung: bool = False, code_in_der_seite: bool = False,
                      konten: list[str] | None = None, leer: str = "", mehr_text: str = "Mehr anzeigen",
-                     gesamt: bool = False) -> str:
+                     gesamt: bool = False, co_host_text: str | None = "Als Co-Gastgeber:in ansehen",
+                     eingeklappt: bool = False) -> str:
     """``echt``: Bauart wie am echten Konto gesehen — div[role=row] mit Knopf „Show details. …“, Datum ohne
     Jahr. ``werbung``: Hinweis-Dialog über allem. ``code_in_der_seite``: „Ausgezahlt“ zeigt die Code-Abfrage.
     ``konten``: Namen im Auswahlfenster (Platz 0 = eigenes Konto). ``leer``: „ohne_hinweis“ / „mit_hinweis“ =
-    „Ausgezahlt“ ohne Zeilen. ``mehr_text``: Beschriftung des Nachlade-Knopfs. ``gesamt``: „x von y Auszahlungen“."""
+    „Ausgezahlt“ ohne Zeilen. ``mehr_text``: Beschriftung des Nachlade-Knopfs. ``gesamt``: „x von y Auszahlungen“.
+    ``co_host_text``: Beschriftung des Menüpunkts (None = fehlt; sonst wie die echte linke Leiste gebaut).
+    ``eingeklappt``: Leiste erst nach Klick auf „Menü“ sichtbar."""
+    if co_host_text is None:
+        punkt = ""
+    elif co_host_text == "Als Co-Gastgeber:in ansehen":
+        punkt = '<button id="cohost">Als Co-Gastgeber:in ansehen</button>'
+    else:  # wie am echten Konto: div[role=button] mit Beschriftung in einem eigenen div
+        punkt = ('<div role="button" tabindex="0" id="cohost"><div data-testid="sidebar-navigation-row-label">'
+                 f'<span>{co_host_text}</span></div></div>')
+    leiste = ('<button aria-label="Menü" aria-expanded="false" id="menue">☰</button>' if eingeklappt else "") + (
+        '<nav id="leiste"' + (' style="display:none"' if eingeklappt else "") + '><a href="#">Performance</a>'
+        '<a href="#">Anstehend</a><button id="ausgezahlt">Ausgezahlt</button><a href="#">Berichte</a>'
+        + punkt + '<a href="#">Einstellungen und Dokumente</a><a href="#">Erika Musterfrau Profil 1.234,56 €</a></nav>')
     schalter = json.dumps({"echt": echt, "werbung": werbung, "code": code_in_der_seite, "leer": leer,
                            "mehr": mehr_text, "gesamt": gesamt})
     daten = json.dumps({n: [[k, d, a] for k, d, a, _ in zeilen] for n, zeilen in AUSZAHLUNGEN.items()})
     return """<html><body>
-<div id="banner"></div><nav><a href="#">Performance</a><a href="#">Anstehend</a><button id="ausgezahlt">Ausgezahlt</button>
-<a href="#">Berichte</a><button id="cohost">Als Co-Gastgeber:in ansehen</button>
-<a href="#">Einstellungen und Dokumente</a></nav>
+<div id="banner"></div>""" + leiste + """
 <h1 id="kopf">Einkünfte</h1><main id="inhalt"></main>
 <script>
 const KONTEN = """ + json.dumps(konten or [EIGENES, ERIKA, JUERGEN]) + """, DATEN = """ + daten + """, S = """ + schalter + r""";
@@ -399,7 +411,9 @@ function liste() {
   if (mehr) mehr.onclick = () => { alle = true; liste(); };
 }
 document.getElementById("ausgezahlt").onclick = liste;
-document.getElementById("cohost").onclick = () => {
+const menue = document.getElementById("menue");
+if (menue) menue.onclick = () => { document.getElementById("leiste").style.display = ""; menue.setAttribute("aria-expanded", "true"); };
+(document.getElementById("cohost") || {}).onclick = () => {
   const d = document.createElement("div");
   d.setAttribute("role", "dialog"); d.setAttribute("aria-label", "View co-host earnings");
   let html = "<h2>View co-host earnings</h2><p>Choose a co-host to see their paid and upcoming earnings and "
@@ -464,7 +478,8 @@ def falsches_airbnb(monkeypatch):
         pytest.skip("Chromium nicht installiert")
     zustand = {"airlock": 0, "code_kommt": True, "seiten": [], "wartezeiten": [], "echt": False, "werbung": False,
                "code_in_der_seite": 0, "konten": None, "leer": "", "mehr_text": "Mehr anzeigen", "gesamt": False,
-               "rechnung_code": 0, "buchung_code": 0}
+               "rechnung_code": 0, "buchung_code": 0, "co_host_text": "Als Co-Gastgeber:in ansehen",
+               "eingeklappt": False, "umleitung_startseite": 0}
     original = browser.profil_oeffnen
 
     def html(route, text):
@@ -479,10 +494,15 @@ def falsches_airbnb(monkeypatch):
             return html(route, "<html><body><h1>Zwei-Faktor-Authentifizierung</h1><h2>Bitte bestätige deine "
                                "Identität</h2><label><input type=radio name=w>SMS</label><button>Weiter</button>"
                                "</body></html>")
+        if pfad == "/earnings" and zustand["umleitung_startseite"]:
+            zustand["umleitung_startseite"] -= 1  # wie nach dem Code: Airbnb landet auf der Startseite
+            return html(route, "<script>location.replace('/')</script>")
+        if pfad == "/":
+            return html(route, "<html><body><h1>Airbnb-Homepage</h1><h2>Reiseziele für dich</h2></body></html>")
         if pfad == "/earnings":
             return html(route, _einkuenfte_html(zustand["echt"], zustand["werbung"], zustand["code_in_der_seite"] > 0,
                                                 zustand["konten"], zustand["leer"], zustand["mehr_text"],
-                                                zustand["gesamt"]))
+                                                zustand["gesamt"], zustand["co_host_text"], zustand["eingeklappt"]))
         if pfad.startswith("/earnings/payouts/"):
             return html(route, _auszahlung_html(pfad.rsplit("/", 1)[-1]))
         if pfad.startswith("/hosting/reservations/details/") and zustand["buchung_code"]:
@@ -602,7 +622,7 @@ def test_browser_ohne_code_abgelaufen(tmp_path, falsches_airbnb):
 
 
 def test_browser_ohne_co_host_bereich_meldet_abweichung(tmp_path, falsches_airbnb, monkeypatch):
-    monkeypatch.setattr(airbnb_co_host, "RE_CO_HOST_LINK", airbnb_co_host.re.compile("gibt es nicht"))
+    falsches_airbnb["co_host_text"] = None  # Konto ohne Co-Gastgeber-Ansicht
     quelle, umgebung_fuer, basis, *_ = _browser_lauf(tmp_path)
     (erg,) = quelle.co_host_holen(umgebung_fuer, basis)
     assert erg.status == "unvollstaendig" and "Als Co-Gastgeber:in ansehen" in erg.abweichungen[0]
@@ -765,3 +785,63 @@ def test_code_warten_oeffnet_nur_airbnb(tmp_path, monkeypatch):
                            "wait_for_timeout": lambda self, ms: None})()
     assert abruf._auf_code_warten(None, seite, "https://andere.example/hosting/reservations/details/x") is True
     assert aufgerufen == [f"{ADRESSE}/earnings"]
+
+
+
+@pytest.mark.parametrize("text", [
+    "Als Co-Gastgeber:in ansehen", "Als Co‑Gastgeber­in ansehen", "Als Co-Gastgeber*in anzeigen",
+    "Als Co-Gastgeberin ansehen", "View as co-host", "Co-host earnings",
+])
+def test_co_host_punkt_schreibweisen(text):
+    assert airbnb_co_host.ist_co_host_punkt(text)
+
+
+@pytest.mark.parametrize("text", ["Ausgezahlt", "Gastgeber werden", "Einstellungen und Dokumente", ""])
+def test_kein_co_host_punkt(text):
+    assert not airbnb_co_host.ist_co_host_punkt(text)
+
+
+def test_diagnose_nur_menuebegriffe():
+    daten = {"pfad": "/earnings/123456789/paid", "breite": 1440, "hoehe": 960, "pixel": 1.25, "dialoge": 1,
+             "punkte": [
+                 {"tag": "div", "rolle": "button", "testid": "sidebar-navigation-row-label", "text": "Ausgezahlt"},
+                 {"tag": "a", "text": "Erika Musterfrau Profil", "aria": "Profil von Erika Musterfrau"},
+                 {"tag": "button", "text": "Show details. Gesendet, 14. Nov., 1.234,56 € HMTEST0001"},
+                 {"tag": "div", "rolle": "button", "text": "Als Co‑Gastgeber:in ansehen"},
+                 {"tag": "button", "offen": "false", "aria": "Menü", "text": "☰"},
+             ]}
+    text = airbnb_co_host.diagnose_text(daten, "Test", "2026-12-03T10:00:00")
+    assert "Erika" not in text and "Musterfrau" not in text and "HMTEST0001" not in text
+    assert "1.234" not in text and "123456789" not in text
+    assert "/earnings/<Zahl>/paid" in text and "1440 x 960" in text
+    assert "ausgezahlt" in text and "testid=sidebar-navigation-row-label" in text
+    assert "als co-gastgeber:in[U+2011] ansehen" in text and "<Betrag>" in text
+    assert "aufgeklappt=false" in text and "aria „menü“" in text
+
+
+@pytest.mark.parametrize("variante", [
+    {"co_host_text": "Als Co‑Gastgeber­in ansehen"},  # anders geschrieben, in der echten Leisten-Bauart
+    {"eingeklappt": True},  # schmales Fenster: Leiste hinter „Menü“
+    {"umleitung_startseite": 1},  # nach dem Code auf der Startseite gelandet
+])
+def test_browser_co_host_punkt_robust(tmp_path, falsches_airbnb, variante):
+    falsches_airbnb.update(variante)
+    quelle, umgebung_fuer, basis, abgeliefert, *_ = _browser_lauf(tmp_path)
+    ergebnisse = quelle.co_host_holen(umgebung_fuer, basis)
+    assert [e.status for e in ergebnisse] == ["ok", "ok"], [e.abweichungen for e in ergebnisse]
+    assert sum(len(v) for v in abgeliefert.values()) == 3
+
+
+def test_browser_co_host_punkt_fehlt_diagnose(tmp_path, falsches_airbnb, monkeypatch, datenordner):
+    falsches_airbnb["co_host_text"] = None
+    monkeypatch.setattr(airbnb_co_host, "WARTEN_MS", 6000)
+    quelle, umgebung_fuer, basis, *_ = _browser_lauf(tmp_path)
+    (erg,) = quelle.co_host_holen(umgebung_fuer, basis)
+    assert erg.status == "unvollstaendig"
+    (meldung,) = erg.abweichungen
+    assert "nicht gefunden" in meldung and "bitte diese Datei mitschicken" in meldung
+    (datei,) = (datenordner / "protokolle" / "airbnb" / "co-host").glob("diagnose-*.txt")
+    assert datei.name in meldung
+    inhalt = datei.read_text(encoding="utf-8")
+    assert "ausgezahlt" in inhalt and "berichte" in inhalt and "/earnings" in inhalt
+    assert "Erika" not in inhalt and "Musterfrau" not in inhalt and "1.234" not in inhalt
