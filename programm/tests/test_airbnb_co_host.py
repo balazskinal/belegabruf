@@ -330,13 +330,15 @@ RECHNUNGSDATUM = {"HMTESTE003": "2025-12-30", "HMTESTE000": "2025-02-01"}  # Rec
 def _einkuenfte_html(echt: bool = False, werbung: bool = False, code_in_der_seite: bool = False,
                      konten: list[str] | None = None, leer: str = "", mehr_text: str = "Mehr anzeigen",
                      gesamt: bool = False, co_host_text: str | None = "Als Co-Gastgeber:in ansehen",
-                     eingeklappt: bool = False) -> str:
+                     eingeklappt: bool = False, falscher_punkt: bool = False, punkt_tot: bool = False) -> str:
     """``echt``: Bauart wie am echten Konto gesehen — div[role=row] mit Knopf „Show details. …“, Datum ohne
     Jahr. ``werbung``: Hinweis-Dialog über allem. ``code_in_der_seite``: „Ausgezahlt“ zeigt die Code-Abfrage.
     ``konten``: Namen im Auswahlfenster (Platz 0 = eigenes Konto). ``leer``: „ohne_hinweis“ / „mit_hinweis“ =
     „Ausgezahlt“ ohne Zeilen. ``mehr_text``: Beschriftung des Nachlade-Knopfs. ``gesamt``: „x von y Auszahlungen“.
     ``co_host_text``: Beschriftung des Menüpunkts (None = fehlt; sonst wie die echte linke Leiste gebaut).
     ``eingeklappt``: Leiste erst nach Klick auf „Menü“ sichtbar."""
+    falsch = ('<a href="/co-hosting/find">Co-Gastgeber:in finden</a><a href="/co-hosting/network">'
+              'Co-Host-Netzwerk</a>') if falscher_punkt else ""
     if co_host_text is None:
         punkt = ""
     elif co_host_text == "Als Co-Gastgeber:in ansehen":
@@ -347,8 +349,8 @@ def _einkuenfte_html(echt: bool = False, werbung: bool = False, code_in_der_seit
     leiste = ('<button aria-label="Menü" aria-expanded="false" id="menue">☰</button>' if eingeklappt else "") + (
         '<nav id="leiste"' + (' style="display:none"' if eingeklappt else "") + '><a href="#">Performance</a>'
         '<a href="#">Anstehend</a><button id="ausgezahlt">Ausgezahlt</button><a href="#">Berichte</a>'
-        + punkt + '<a href="#">Einstellungen und Dokumente</a><a href="#">Erika Musterfrau Profil 1.234,56 €</a></nav>')
-    schalter = json.dumps({"echt": echt, "werbung": werbung, "code": code_in_der_seite, "leer": leer,
+        + punkt + falsch + '<a href="#">Einstellungen und Dokumente</a><a href="#">Erika Musterfrau Profil 1.234,56 €</a></nav>')
+    schalter = json.dumps({"tot": punkt_tot, "echt": echt, "werbung": werbung, "code": code_in_der_seite, "leer": leer,
                            "mehr": mehr_text, "gesamt": gesamt})
     daten = json.dumps({n: [[k, d, a] for k, d, a, _ in zeilen] for n, zeilen in AUSZAHLUNGEN.items()})
     return """<html><body>
@@ -413,7 +415,7 @@ function liste() {
 document.getElementById("ausgezahlt").onclick = liste;
 const menue = document.getElementById("menue");
 if (menue) menue.onclick = () => { document.getElementById("leiste").style.display = ""; menue.setAttribute("aria-expanded", "true"); };
-(document.getElementById("cohost") || {}).onclick = () => {
+(S.tot ? {} : document.getElementById("cohost") || {}).onclick = () => {
   const d = document.createElement("div");
   d.setAttribute("role", "dialog"); d.setAttribute("aria-label", "View co-host earnings");
   let html = "<h2>View co-host earnings</h2><p>Choose a co-host to see their paid and upcoming earnings and "
@@ -479,7 +481,8 @@ def falsches_airbnb(monkeypatch):
     zustand = {"airlock": 0, "code_kommt": True, "seiten": [], "wartezeiten": [], "echt": False, "werbung": False,
                "code_in_der_seite": 0, "konten": None, "leer": "", "mehr_text": "Mehr anzeigen", "gesamt": False,
                "rechnung_code": 0, "buchung_code": 0, "co_host_text": "Als Co-Gastgeber:in ansehen",
-               "eingeklappt": False, "umleitung_startseite": 0}
+               "eingeklappt": False, "umleitung_startseite": 0, "falscher_punkt": False,
+               "punkt_tot": False}
     original = browser.profil_oeffnen
 
     def html(route, text):
@@ -502,7 +505,8 @@ def falsches_airbnb(monkeypatch):
         if pfad == "/earnings":
             return html(route, _einkuenfte_html(zustand["echt"], zustand["werbung"], zustand["code_in_der_seite"] > 0,
                                                 zustand["konten"], zustand["leer"], zustand["mehr_text"],
-                                                zustand["gesamt"], zustand["co_host_text"], zustand["eingeklappt"]))
+                                                zustand["gesamt"], zustand["co_host_text"], zustand["eingeklappt"],
+                                                zustand["falscher_punkt"], zustand["punkt_tot"]))
         if pfad.startswith("/earnings/payouts/"):
             return html(route, _auszahlung_html(pfad.rsplit("/", 1)[-1]))
         if pfad.startswith("/hosting/reservations/details/") and zustand["buchung_code"]:
@@ -796,9 +800,31 @@ def test_co_host_punkt_schreibweisen(text):
     assert airbnb_co_host.ist_co_host_punkt(text)
 
 
-@pytest.mark.parametrize("text", ["Ausgezahlt", "Gastgeber werden", "Einstellungen und Dokumente", ""])
+@pytest.mark.parametrize("text", [
+    "Ausgezahlt", "Gastgeber werden", "Einstellungen und Dokumente", "",
+    "Co-Gastgeber:in finden", "Find a co-host", "Co-Host-Netzwerk", "Werde Co-Gastgeber:in",
+    "Co-Gastgeber:innen verwalten", "Co-Gastgeber:in entfernen", "Co-Gastgeber:in einladen", "Add a co-host",
+])
 def test_kein_co_host_punkt(text):
     assert not airbnb_co_host.ist_co_host_punkt(text)
+    assert not airbnb_co_host.ist_co_host_punkt(text, in_leiste=True)
+
+
+def test_co_host_punkt_in_der_leiste_auch_ohne_ansehen():
+    assert airbnb_co_host.ist_co_host_punkt("Co-Gastgeber:in", in_leiste=True)
+    assert not airbnb_co_host.ist_co_host_punkt("Co-Gastgeber:in")
+
+
+@pytest.mark.parametrize("testid, erwartet", [
+    ("sidebar-navigation-row-label", "sidebar-navigation-row-label"),
+    ("row-HMABCD1234", "row-…"),
+    ("host-avatar-erika-musterfrau", "host-…"),
+    ("dls_modal_container", "dls-modal-container"),
+])
+def test_diagnose_testid_nur_feste_teile(testid, erwartet):
+    ergebnis = airbnb_co_host.diagnose_testid(testid)
+    assert ergebnis.startswith(erwartet) and "erika" not in ergebnis and "hmabcd" not in ergebnis
+    assert not any(ch.isdigit() for ch in ergebnis)
 
 
 def test_diagnose_nur_menuebegriffe():
@@ -841,7 +867,30 @@ def test_browser_co_host_punkt_fehlt_diagnose(tmp_path, falsches_airbnb, monkeyp
     (meldung,) = erg.abweichungen
     assert "nicht gefunden" in meldung and "bitte diese Datei mitschicken" in meldung
     (datei,) = (datenordner / "protokolle" / "airbnb" / "co-host").glob("diagnose-*.txt")
-    assert datei.name in meldung
+    assert datei.name in meldung and "protokolle/airbnb/co-host/" in meldung
+    assert str(datenordner) not in meldung and str(Path.home()) not in meldung  # kein Benutzername im Pfad
     inhalt = datei.read_text(encoding="utf-8")
     assert "ausgezahlt" in inhalt and "berichte" in inhalt and "/earnings" in inhalt
     assert "Erika" not in inhalt and "Musterfrau" not in inhalt and "1.234" not in inhalt
+
+
+def test_browser_falscher_co_host_punkt_wird_nie_geklickt(tmp_path, falsches_airbnb, monkeypatch, datenordner):
+    """Fehlt „Als Co-Gastgeber:in ansehen“, stehen aber „Co-Gastgeber:in finden“ und „Co-Host-Netzwerk“ da:
+    nichts davon anklicken, sondern Abweichung mit Diagnose."""
+    falsches_airbnb.update(co_host_text=None, falscher_punkt=True)
+    monkeypatch.setattr(airbnb_co_host, "WARTEN_MS", 6000)
+    quelle, umgebung_fuer, basis, *_ = _browser_lauf(tmp_path)
+    (erg,) = quelle.co_host_holen(umgebung_fuer, basis)
+    assert not any(s.startswith("/co-hosting/") for s in falsches_airbnb["seiten"])
+    assert erg.status == "unvollstaendig" and "diagnose-" in erg.abweichungen[0]
+
+
+def test_browser_breite_suche_ohne_auswahlfenster_diagnose(tmp_path, falsches_airbnb, monkeypatch, datenordner):
+    """Ein Punkt aus der breiten Suche (andere Schreibweise) öffnet kein Auswahlfenster: Abweichung mit Diagnose."""
+    falsches_airbnb.update(co_host_text="Als Co\u2011Gastgeber\u00adin ansehen", punkt_tot=True)
+    monkeypatch.setattr(airbnb_co_host, "WARTEN_MS", 4000)
+    quelle, umgebung_fuer, basis, *_ = _browser_lauf(tmp_path)
+    (erg,) = quelle.co_host_holen(umgebung_fuer, basis)
+    assert erg.status == "unvollstaendig"
+    assert "nicht geöffnet" in erg.abweichungen[0] and "diagnose-" in erg.abweichungen[0]
+    assert list((datenordner / "protokolle" / "airbnb" / "co-host").glob("diagnose-*.txt"))

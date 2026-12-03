@@ -32,6 +32,7 @@ Jeder Schritt, der nicht klappt, wird als Abweichung gemeldet — nie still „f
 from __future__ import annotations
 
 import contextlib
+import json
 import re
 import unicodedata
 from collections.abc import Callable
@@ -131,10 +132,18 @@ def menuetext(text: str) -> str:
 #: Der Menüpunkt zur Co-Gastgeber-Ansicht, wie auch immer geschrieben: „Als Co-Gastgeber:in ansehen“,
 #: „… Co-Gastgeberin …“, „Co-Gastgeber*in“, „anzeigen“, englisch „View as co-host“ oder „Co-host earnings“.
 RE_CO_HOST_PUNKT = re.compile(r"\bco-? ?(?:gastgeber|host)")
+#: Andere Co-Host-Punkte bei Airbnb (Co-Gastgeber finden, einladen, verwalten, Netzwerk …) — nie anklicken.
+RE_CO_HOST_ANDERS = re.compile(r"\b(?:finden|find|suchen|search|hinzufügen|add|einladen|invite|werde|werden|become|"
+                               r"netzwerk|network|entfernen|remove|verwalten|manage)")
+#: Der gesuchte Punkt zeigt etwas an — oder steht in der linken Leiste von „Einkünfte“.
+RE_CO_HOST_ANSEHEN = re.compile(r"\b(?:ansehen|anzeigen|view|einkünfte|earnings)")
 
 
-def ist_co_host_punkt(text: str) -> bool:
-    return bool(RE_CO_HOST_PUNKT.search(menuetext(text)))
+def ist_co_host_punkt(text: str, in_leiste: bool = False) -> bool:
+    norm = menuetext(text)
+    if not RE_CO_HOST_PUNKT.search(norm) or RE_CO_HOST_ANDERS.search(norm):
+        return False
+    return in_leiste or bool(RE_CO_HOST_ANSEHEN.search(norm))
 
 
 def _ruhe(seite, ms: int) -> None:
@@ -436,6 +445,22 @@ def diagnose_maskieren(text: str) -> str:
     return re.sub(r"(?:… ?){2,}", "… ", " ".join(w for w in woerter if w)).strip()
 
 
+#: Bestandteile von data-testid, die im Klartext stehen dürfen (alles andere, und jeder Teil mit Ziffer, wird „…“).
+DIAGNOSE_TESTID_TEILE = frozenset([
+    "sidebar", "navigation", "nav", "row", "label", "menu", "item", "items", "link", "button", "btn", "header",
+    "footer", "main", "content", "container", "wrapper", "modal", "dialog", "close", "tab", "tabs", "list", "title",
+    "heading", "earnings", "paid", "upcoming", "reports", "performance", "co", "host", "cohost", "dls", "card",
+    "section", "icon", "toggle", "expand", "collapse", "back", "next", "primary", "secondary", "root", "page",
+    "panel", "drawer"
+])
+
+
+def diagnose_testid(testid: str) -> str:
+    teile = re.split(r"[-_]", (testid or "").lower())[:12]
+    sicher = [t if t in DIAGNOSE_TESTID_TEILE else "…" for t in teile if t]
+    return re.sub(r"(?:…-){2,}", "…-", "-".join(sicher))[:80]
+
+
 def _diagnose_pfad(pfad: str) -> str:
     teile = []
     for teil in (pfad or "").split("/"):
@@ -462,7 +487,7 @@ def diagnose_text(daten: dict, grund: str, zeitpunkt: str = "") -> str:
     ]
     gesehen: set[str] = set()
     for punkt in daten.get("punkte") or []:
-        testid = re.sub(r"\d", "9", re.sub(r"[^a-z0-9_-]", "", str(punkt.get("testid", "")).lower()))[:60]
+        testid = diagnose_testid(str(punkt.get("testid", "")))
         teile = [f"{punkt.get('tag', '?')}" + (f"[{punkt.get('rolle')}]" if punkt.get("rolle") else "")]
         if testid:
             teile.append(f"testid={testid}")
@@ -502,24 +527,32 @@ def diagnose_schreiben(seite, grund: str):
 _CO_HOST_SUCHEN_JS = r"""() => {
   const norm = t => (t || '').normalize('NFKC').replace(/[\u00ad\u200b-\u200d\u2060\ufeff]/g, '')
     .replace(/[\u2010-\u2015\u2212]/g, '-').replace(/\s+/g, ' ').trim().toLowerCase();
-  const passt = t => /\bco-? ?(gastgeber|host)/.test(norm(t));
+  if (!location.pathname.includes('/earnings')) return false;
+  const anders = new RegExp(__ANDERS__);
+  const ansehen = new RegExp(__ANSEHEN__);
+  const passtText = (t, leiste) => { const n = norm(t);
+    return /\bco-? ?(gastgeber|host)/.test(n) && !anders.test(n) && (leiste || ansehen.test(n)); };
+  const inLeiste = e => !!e.closest('[data-testid*=sidebar], aside, nav');
+  const passt = (t, e) => passtText(t, inLeiste(e));
   const sichtbar = e => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
   document.querySelectorAll('[data-belegabruf=co-host]').forEach(e => e.removeAttribute('data-belegabruf'));
   const auswahl = '[data-testid*=navigation], nav a, nav button, aside a, aside button, a, button, '
     + '[role=button], [role=link], [role=tab], [role=menuitem], [role=option]';
   const treffer = [...document.querySelectorAll(auswahl)]
     .filter(e => !e.closest('[role=dialog]') && sichtbar(e))
-    .filter(e => passt(e.innerText) || passt(e.getAttribute('aria-label')))
+    .filter(e => passt(e.innerText, e) || passt(e.getAttribute('aria-label'), e))
     .filter(e => (e.innerText || '').length < 80);
   if (!treffer.length) return false;
   const innerster = treffer.find(e => !treffer.some(a => a !== e && e.contains(a))) || treffer[0];
   const ziel = innerster.closest('a, button, [role=button], [role=link], [role=tab], [role=menuitem]') || innerster;
   ziel.setAttribute('data-belegabruf', 'co-host');
   return true;
-}"""
+}""".replace("__ANDERS__", json.dumps(RE_CO_HOST_ANDERS.pattern)).replace(
+    "__ANSEHEN__", json.dumps(RE_CO_HOST_ANSEHEN.pattern))
 
 # Eingeklappte Navigation (schmales Fenster) aufklappen: ein Knopf „Menü“/„Navigation“ mit aria-expanded=false.
 _MENUE_AUFKLAPPEN_JS = r"""() => {
+  if (!location.pathname.includes('/earnings')) return false;
   const k = [...document.querySelectorAll('button, [role=button]')].find(e =>
     e.getAttribute('aria-expanded') === 'false'
     && /men(u|ü)|navigation|seitenleiste|sidebar/i.test(
@@ -540,6 +573,7 @@ class CoHostAbruf:
         self.staende: dict[str, Stand] = {}
         # Platz des eigenen Kontos im Auswahlfenster: None = noch nicht gelesen, -1 = nicht vorgewählt
         self.eigene_position: int | None = None
+        self.breite_suche = False  # Menüpunkt kam aus der breiten Suche (nicht aus dem genauen Text)
         self.liste_luecke = ""  # von _ausgezahlt_oeffnen: Liste leer ohne Hinweis oder nicht vollständig
         self.allgemein = Ergebnis(quelle.name, quelle.konto.name, eigentuemer=ANZEIGE_ALLGEMEIN)
 
@@ -692,8 +726,10 @@ class CoHostAbruf:
             self._werbung_schliessen(seite)
             link = self._element(seite, RE_CO_HOST_LINK)
             if self._sichtbar(link):
+                self.breite_suche = False
                 return link
             if seite.evaluate(_CO_HOST_SUCHEN_JS):
+                self.breite_suche = True
                 return seite.locator("[data-belegabruf=co-host]").first
             pfad = seite.url.split("?")[0].split("#")[0]
             if not neu_geoeffnet and EINKUENFTE_PFAD not in pfad and gewartet >= min(3000, WARTEN_MS // 2):
@@ -714,10 +750,23 @@ class CoHostAbruf:
             seite.wait_for_timeout(1000)
             gewartet += 1000
         self._pruefen(seite)
-        datei = diagnose_schreiben(seite, "Menüpunkt „Als Co-Gastgeber:in ansehen“ nicht gefunden")
-        hinweis = (f" Eine Beschreibung der Seite (ohne Namen, Beträge und Codes) liegt in {pfade.anzeigepfad(datei)}"
-                   " — bitte diese Datei mitschicken, wenn du dich deswegen meldest.") if datei else ""
-        raise SchrittFehlt("„Als Co-Gastgeber:in ansehen“ unter „Einkünfte“ nicht gefunden." + hinweis)
+        raise SchrittFehlt("„Als Co-Gastgeber:in ansehen“ unter „Einkünfte“ nicht gefunden."
+                           + self._diagnose_hinweis(seite, "Menüpunkt „Als Co-Gastgeber:in ansehen“ nicht gefunden"))
+
+    @staticmethod
+    def _diagnose_hinweis(seite, grund: str) -> str:
+        """Schreibt die Diagnose und gibt den Satz für die Zusammenfassung zurück. Der Pfad steht relativ zum
+        Datenordner — ein absoluter Pfad könnte den Benutzernamen enthalten (z. B. umgeleitetes %APPDATA%)."""
+        datei = diagnose_schreiben(seite, grund)
+        if datei is None:
+            return ""
+        try:
+            relativ = datei.relative_to(pfade.datenordner()).as_posix()
+        except ValueError:
+            relativ = datei.name
+        return (f" Eine Beschreibung der Seite (ohne Namen, Beträge und Codes) liegt im Datenordner von Belegabruf "
+                f"unter {relativ} (siehe README, „Wo was liegt“) — bitte diese Datei mitschicken, wenn du dich "
+                "deswegen meldest.")
 
     @staticmethod
     def _werbung_schliessen(seite) -> None:
@@ -755,8 +804,11 @@ class CoHostAbruf:
             dialog.locator("input[type=radio], [role=radio]").first.wait_for(timeout=WARTEN_MS)
         except Exception:  # noqa: BLE001
             self._pruefen(seite)
+            # Kam der Menüpunkt aus der breiten Suche, war es vielleicht der falsche: Diagnose für die Fehlersuche.
+            hinweis = self._diagnose_hinweis(seite, "Auswahlfenster nach dem gefundenen Menüpunkt ausgeblieben") \
+                if self.breite_suche else ""
             raise SchrittFehlt("Das Fenster „View co-host earnings“ hat sich nicht geöffnet oder zeigt keine "
-                               "Konten.") from None
+                               "Konten." + hinweis) from None
         return dialog
 
     def _eigentuemer_lesen(self, seite) -> list[str]:
