@@ -12,6 +12,9 @@ Ablauf:
    Inhalt prüfen (nie eine Anmelde-, 404- oder leere Seite!), als PDF abliefern
                                          → airbnb/<Jahr>/<Datum>_<Buchungscode>_<Rechnungsnummer>.pdf
 4. Anzahl Einzelrechnungen gegen die Zeilen der Monats-PDFs prüfen
+
+Mit ``co_host = true`` holt das Konto danach auch die Mehrwertsteuerrechnungen der Eigentümer,
+für die es Co-Gastgeber:in ist (siehe ``airbnb_co_host``).
 """
 
 from __future__ import annotations
@@ -38,6 +41,16 @@ RE_RECHNUNGSNUMMER = re.compile(r"\b([A-Z]{2,6}-\d{4,}-[A-Z]{2}-\d{3,})\b")
 RE_BUCHUNGSCODE = re.compile(r"\b(HM[A-Z0-9]{8})\b")
 RE_DATUM = re.compile(r"\b(20\d{2}-\d{2}-\d{2})\b")
 RE_INVOICE_LINK = re.compile(r"/invoice/([A-Za-z0-9_-]+)")
+#: Rückgabe von ``_einzelrechnung`` (nur Co-Host): Rechnung liegt vor „Belege ab“, nicht gespeichert.
+ZU_ALT = "vor dem Zeitraum"
+
+
+def co_host_an(konto) -> bool:
+    """Ist beim Konto „Auch Rechnungen als Co-Gastgeber holen“ an? (Vorgabe: aus)"""
+    wert = konto.optionen.get("co_host")
+    if isinstance(wert, bool):
+        return wert
+    return str(wert or "").strip().lower() in {"ja", "true", "an", "1", "yes"}
 
 
 def _ist_anmeldeseite(url: str) -> bool:
@@ -62,6 +75,13 @@ def _aufrufen(seite, url: str):
                 raise
             browser.pause(5, 10)
     return None
+
+
+def _iso_datum(text: str) -> date | None:
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
 
 
 def zeile_datum(zeile: Zeile) -> date | None:
@@ -178,13 +198,20 @@ def rechnungsseite_lesen(text: str) -> Rechnungsdaten:
     )
 
 
-def dateiname(datum: str, buchungscode: str, rechnungsnummer: str, gutschrift: bool = False) -> str:
+def dateiname(datum: str, buchungscode: str, rechnungsnummer: str, gutschrift: bool = False,
+              eigentuemer: str = "") -> str:
     """<Rechnungsdatum>_<Buchungscode>_<Rechnungsnummer>.pdf — Gutschriften tragen dieselbe
-    Nummer wie ihre Rechnung und bekommen deshalb den Zusatz _Gutschrift."""
+    Nummer wie ihre Rechnung und bekommen deshalb den Zusatz _Gutschrift. Co-Host-Rechnungen
+    tragen nach dem Datum den Namen des Eigentümers (für Dateisysteme bereinigt)."""
     teile = [datum or "ohne-datum", buchungscode or "ohne-buchungscode", rechnungsnummer or "ohne-nummer"]
     if gutschrift:
         teile.append("Gutschrift")
-    return "_".join(re.sub(r"[^A-Za-z0-9-]", "", t) for t in teile) + ".pdf"
+    sauber = [re.sub(r"[^A-Za-z0-9-]", "", t) for t in teile]
+    if eigentuemer:
+        from belegabruf.quellen.airbnb_co_host import dateiteil
+
+        sauber.insert(1, dateiteil(eigentuemer))
+    return "_".join(sauber) + ".pdf"
 
 
 class Airbnb(Quelle):
@@ -330,6 +357,14 @@ class Airbnb(Quelle):
         erg.vorhanden = sum(1 for z in alle_zeilen if umgebung.bekannt(f"rechnung:{z.kennung}"))
         return erg
 
+    # 4. Als Co-Gastgeber:in (nur mit co_host = true) -----------------------
+    def co_host_holen(self, umgebung_fuer: Callable[[str], Umgebung], basis: Umgebung) -> list[Ergebnis]:
+        """Die Mehrwertsteuerrechnungen aller Eigentümer, je Eigentümer ein Ergebnis.
+        ``umgebung_fuer(name)`` gibt die Umgebung (eigenes Protokoll) eines Eigentümers."""
+        from belegabruf.quellen.airbnb_co_host import CoHostAbruf
+
+        return CoHostAbruf(self, umgebung_fuer, basis).holen()
+
     def _monatsuebersicht(self, seite, text: str, jm: tuple[int, int], abgeschlossen: bool,
                           umgebung: Umgebung, erg: Ergebnis) -> bytes | None:
         """Die Monatsübersicht als PDF: abgeschlossene Monate aus dem Belegordner, sonst
@@ -419,8 +454,13 @@ class Airbnb(Quelle):
             elif nr % 10 == 0:
                 umgebung.melden(f"… {nr} von {len(offen)}")
 
-    def _einzelrechnung(self, seite, zeile: Zeile, umgebung: Umgebung, erg: Ergebnis) -> str | None:
-        """Holt eine Einzelrechnung. Gibt None bei Erfolg zurück, sonst den Grund."""
+    def _einzelrechnung(self, seite, zeile: Zeile, umgebung: Umgebung, erg: Ergebnis,
+                        eigentuemer: str = "") -> str | None:
+        """Holt eine Einzelrechnung. Gibt None bei Erfolg zurück, sonst den Grund.
+
+        ``eigentuemer`` (nur Co-Host): Mehrwertsteuerrechnung dieses Eigentümers. Dann muss die
+        Seite Rechnungsnummer und Buchungscode zeigen, ältere als „Belege ab“ werden nicht
+        gespeichert (Rückgabe ``ZU_ALT``), und die Ablage geht nach ``Co-Host/<Eigentümer>``."""
         url = zeile.url if zeile.url.startswith("http") else self._adresse() + zeile.url
         pruefung.adresse_pruefen(url, self._hosts())  # Link aus dem PDF: nur zu Airbnb selbst
         antwort = _aufrufen(seite, url)
@@ -443,6 +483,10 @@ class Airbnb(Quelle):
         if grund:
             return grund
         daten = rechnungsseite_lesen(seitentext)
+        if eigentuemer and not (daten.rechnungsnummer and daten.buchungscode):
+            return "Rechnungsnummer oder Buchungscode fehlt auf der Seite"
+        if eigentuemer and umgebung.zu_alt(_iso_datum(daten.datum)):
+            return ZU_ALT
         inhalt = seite.pdf(format="A4", print_background=True)
         # Auch das fertige PDF prüfen: Steht die Rechnungsnummer wirklich drin?
         nummer = daten.rechnungsnummer or zeile.rechnungsnummer
@@ -462,6 +506,7 @@ class Airbnb(Quelle):
             dateiname=dateiname(
                 datum, daten.buchungscode or zeile.buchungscode, nummer,
                 gutschrift=zeile.dokumentart.lower() in {"gutschrift", "credit note"},
+                eigentuemer=eigentuemer,
             ),
             inhalt=inhalt,
             jahr=rechnungsdatum.year if rechnungsdatum else date.today().year,
@@ -469,6 +514,10 @@ class Airbnb(Quelle):
             rechnungsnummer=nummer,
             buchungscode=daten.buchungscode or zeile.buchungscode,
         )
+        if eigentuemer:
+            from belegabruf.quellen.airbnb_co_host import unterordner
+
+            beleg.unterordner = unterordner(eigentuemer)
         orte = umgebung.abliefern(beleg)
         erg.neu += 1
         erg.neue_dateien += orte

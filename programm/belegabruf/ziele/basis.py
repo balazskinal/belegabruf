@@ -59,6 +59,7 @@ class Sendung:
     gutschrift: bool
     dateiname: str
     inhalt: bytes
+    zusatz: str = ""  # steht mit im Betreff (Airbnb Co-Host: Name des Eigentümers)
 
 
 class Lieferziel(ABC):

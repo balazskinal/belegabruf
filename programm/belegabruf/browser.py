@@ -115,9 +115,12 @@ def auf_mensch_warten(
     fertig: Callable[[Page], bool],
     hinweis: Callable[[str], None],
     hoechstens_minuten: int = 15,
+    text: str | None = None,
 ) -> str:
     """Wartet, bis die Anmeldung erkannt wurde, Enter gedrückt oder das Fenster geschlossen ist.
 
+    ``text``: eigener Hinweis statt „Melde dich … an“ (z. B. bei einer Code-Abfrage mitten im Lauf);
+    dann zählt Enter im Terminal nicht, es geht nur weiter, wenn erkannt oder das Fenster zu ist.
     Gibt zurück: "erkannt", "enter", "geschlossen", "abgebrochen" (Bedienseite zu) oder "zeit".
     """
     enter = threading.Event()
@@ -129,7 +132,11 @@ def auf_mensch_warten(
             return
         enter.set()
 
-    if ENTER_IM_TERMINAL:
+    if text is not None:
+        # Eigener Hinweis (Code mitten im Lauf): ohne Enter — stdin kann leer oder geschlossen sein
+        # (Aufruf aus einer Automatisierung), dann wäre das Warten sofort vorbei.
+        hinweis(text)
+    elif ENTER_IM_TERMINAL:
         threading.Thread(target=lese_enter, daemon=True).start()
         hinweis(
             "  Melde dich im Browserfenster an (auch Zwei-Faktor). Danach geht es von allein weiter —\n"
