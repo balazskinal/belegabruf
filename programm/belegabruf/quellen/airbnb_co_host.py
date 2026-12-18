@@ -910,11 +910,13 @@ class CoHostAbruf:
         self._pruefen(seite)
         if (self.eigene_position == -1 and any(RE_NUR_WORT.fullmatch(t or "") for t in texte)
                 and not any(name_aus_ueberschrift(t) for t in texte)):
-            return False  # eine Überschrift nur „Einkünfte“, keine mit Namen: das eigene Konto (sonst Fehler + Diagnose)
+            # eine Überschrift nur „Einkünfte“, keine mit Namen: das eigene Konto (sonst Fehler + Diagnose)
+            return False
         raise SchrittFehlt("Die Einkünfte dieses Eigentümers ließen sich nicht öffnen (Überschrift nennt "
                            "den Namen nicht)."
-                           + self._diagnose_hinweis(seite, "Überschrift der Einkünfte nennt den gewählten Eigentümer nicht",
-                                                    texte, (name, stand.roh)))
+                           + self._diagnose_hinweis(
+                               seite, "Überschrift der Einkünfte nennt den gewählten Eigentümer nicht",
+                               texte, (name, stand.roh)))
 
     def _ausgezahlt_oeffnen(self, seite, name: str) -> list[Auszahlung]:
         """„Ausgezahlt“ öffnen und die Zeilen lesen — bis vor „Belege ab“ (ältere zählen nicht)."""
