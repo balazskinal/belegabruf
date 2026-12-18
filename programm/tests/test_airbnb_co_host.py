@@ -960,3 +960,11 @@ def test_browser_ueberschrift_unlesbar_schreibt_diagnose(tmp_path, falsches_airb
     assert "Gelesene Überschriften" in inhalt and "„einkünfte … X“" in datei.read_text(encoding="utf-8")
     for echt in ("Erika", "Musterfrau", "Jürgen", "Beispiel", "Mustermann"):
         assert echt not in inhalt
+
+
+@pytest.mark.parametrize("name", ["Erika M.", "Erika Musterfrau Jr."])
+def test_name_mit_schlusspunkt_wird_erkannt(name):
+    # Vor 025074c traf „Einkünfte von Erika M.“ den Eigentümer „Erika M.“; das neue strip(" \t:.,;") schneidet
+    # den Punkt ab, der Abgleich mit dem Namen aus dem Auswahlfenster scheitert dann.
+    for form in ("Einkünfte von {}", "Einkünfte für {}", "Earnings for {}"):
+        assert airbnb_co_host.gleicher_name(airbnb_co_host.name_aus_ueberschrift(form.format(name)), name), form
