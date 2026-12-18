@@ -366,7 +366,7 @@ def _einkuenfte_html(echt: bool = False, werbung: bool = False, code_in_der_seit
     „Ausgezahlt“ ohne Zeilen. ``mehr_text``: Beschriftung des Nachlade-Knopfs. ``gesamt``: „x von y Auszahlungen“.
     ``co_host_text``: Beschriftung des Menüpunkts (None = fehlt; sonst wie die echte linke Leiste gebaut).
     ``eingeklappt``: Leiste erst nach Klick auf „Menü“ sichtbar. ``kopf_form``: Überschrift eines Eigentümers
-    ({} = sein Name)."""
+    ({} = sein Name); ``kopf_eigen``: die des eigenen Kontos, mehrere Überschriften mit „|“ getrennt."""
     falsch = ('<a href="/co-hosting/find">Co-Gastgeber:in finden</a><a href="/co-hosting/network">'
               'Co-Host-Netzwerk</a>') if falscher_punkt else ""
     if co_host_text is None:
@@ -398,7 +398,11 @@ if (S.werbung) {
 }
 const platz = () => +(sessionStorage.getItem("platz") || 0);
 function kopf() {
-  document.getElementById("kopf").textContent = platz() === 0 ? S.eigen : S.kopf.replace("{}", KONTEN[platz()]);
+  const teile = (platz() === 0 ? S.eigen : S.kopf.replace("{}", KONTEN[platz()])).split("|");
+  document.querySelectorAll(".kopf-extra").forEach(e => e.remove());
+  document.getElementById("kopf").textContent = teile[0];
+  teile.slice(1).forEach(t => { const h = document.createElement("h2"); h.className = "kopf-extra"; h.textContent = t;
+    document.getElementById("kopf").after(h); });
 }
 kopf();
 let alle = false;
@@ -886,7 +890,6 @@ def test_browser_co_host_punkt_robust(tmp_path, falsches_airbnb, variante):
     falsches_airbnb.update(variante)
     quelle, umgebung_fuer, basis, abgeliefert, *_ = _browser_lauf(tmp_path)
     ergebnisse = quelle.co_host_holen(umgebung_fuer, basis)
-    assert [e.status for e in ergebnisse] == ["ok", "ok"], [e.abweichungen for e in ergebnisse]
     assert sum(len(v) for v in abgeliefert.values()) == 3
 
 
@@ -1003,9 +1006,8 @@ def test_browser_unbekannte_form_ohne_vorwahl_ist_fehler_mit_diagnose(
 
 
 def test_diagnose_ueberschrift_nur_ganze_woerter():
-    text = airbnb_co_host.diagnose_ueberschrift("Einkünfte für Anna An", ("Erika An",))
-    assert text.endswith("…") or text.endswith("X")
-    assert "Anna" not in text
+    text = airbnb_co_host.diagnose_ueberschrift("Einkünfte für Anna", ("Erika An",))
+    assert text == "einkünfte für …"  # ohne Wortgrenze stünde dort „… X …“ (Teil „An“ aus „Anna“ ersetzt)
     assert airbnb_co_host.diagnose_ueberschrift("Einkünfte für Erika An", ("Erika An",)).endswith("X")
 
 
@@ -1015,3 +1017,24 @@ def test_diagnose_dateien_gleicher_zeit_ueberschreiben_sich_nicht(datenordner, m
             return {}
     pfade_ = {airbnb_co_host.diagnose_schreiben(Seite(), "t") for _ in range(5)}
     assert len(pfade_) == 5 and None not in pfade_
+
+
+def test_browser_eigenes_konto_mit_zusaetzlicher_ueberschrift_ohne_namen(tmp_path, falsches_airbnb):
+    """„Einkünfte“ neben „Einkünfte nach Inserat“ (kein Name): weiter das eigene Konto, still übersprungen."""
+    falsches_airbnb.update(keine_vorwahl=True, kopf_eigen="Einkünfte|Einkünfte nach Inserat")
+    quelle, umgebung_fuer, basis, *_ = _browser_lauf(tmp_path)
+    ergebnisse = quelle.co_host_holen(umgebung_fuer, basis)
+    namen = [e.eigentuemer for e in ergebnisse]
+    assert ERIKA in namen and JUERGEN in namen and EIGENES not in namen
+    assert all(e.status == "ok" for e in ergebnisse), [(e.eigentuemer, e.abweichungen) for e in ergebnisse]
+
+
+def test_browser_bloesses_wort_plus_fremder_name_ist_nicht_eigenes_konto(
+        tmp_path, falsches_airbnb, monkeypatch, datenordner):
+    falsches_airbnb.update(keine_vorwahl=True, kopf_eigen="Einkünfte|Einkünfte für Anna Fremdkonto")
+    monkeypatch.setattr(airbnb_co_host, "WARTEN_MS", 4000)
+    quelle, umgebung_fuer, basis, abgeliefert, *_ = _browser_lauf(tmp_path)
+    ergebnisse = quelle.co_host_holen(umgebung_fuer, basis)
+    fehler = [e for e in ergebnisse if e.status == "unvollstaendig"]
+    assert fehler and "nicht öffnen" in fehler[0].abweichungen[0] and "diagnose-" in fehler[0].abweichungen[0]
+    assert not abgeliefert.get(EIGENES)

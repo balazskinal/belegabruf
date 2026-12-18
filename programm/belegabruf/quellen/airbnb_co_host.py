@@ -537,12 +537,17 @@ def diagnose_schreiben(seite, grund: str, ueberschriften=None, namen=()):
         ordner = pfade.datenordner() / "protokolle" / "airbnb" / "co-host"
         ordner.mkdir(parents=True, exist_ok=True)
         datei = ordner / f"diagnose-{jetzt:%Y-%m-%d_%H%M%S}-{jetzt.microsecond:06d}.txt"
+        inhalt = diagnose_text(daten, grund, jetzt.isoformat(timespec="seconds"), ueberschriften, namen)
         nummer = 1
-        while datei.exists():  # mehrere Eigentümer in derselben Mikrosekunde: nie überschreiben
-            nummer += 1
-            datei = ordner / f"diagnose-{jetzt:%Y-%m-%d_%H%M%S}-{jetzt.microsecond:06d}-{nummer}.txt"
-        datei.write_text(diagnose_text(daten, grund, jetzt.isoformat(timespec="seconds"), ueberschriften, namen),
-                         encoding="utf-8")
+        while True:  # mehrere Eigentümer in derselben Mikrosekunde: nie überschreiben ("x" scheitert, wenn es sie gibt)
+            datei = ordner / (f"diagnose-{jetzt:%Y-%m-%d_%H%M%S}-{jetzt.microsecond:06d}"
+                              + (f"-{nummer}" if nummer > 1 else "") + ".txt")
+            try:
+                with open(datei, "x", encoding="utf-8") as f:
+                    f.write(inhalt)
+                break
+            except FileExistsError:
+                nummer += 1
         return datei
     except Exception:  # noqa: BLE001 - die Diagnose darf den Lauf nie aufhalten
         return None
@@ -903,8 +908,9 @@ class CoHostAbruf:
         if any(gleicher_name(name_aus_ueberschrift(t), name) for t in texte):
             return True
         self._pruefen(seite)
-        if self.eigene_position == -1 and texte and all(RE_NUR_WORT.fullmatch(t or "") for t in texte):
-            return False  # nur das Wort „Einkünfte“, kein Name: das eigene Konto (jede andere Form: Fehler + Diagnose)
+        if (self.eigene_position == -1 and any(RE_NUR_WORT.fullmatch(t or "") for t in texte)
+                and not any(name_aus_ueberschrift(t) for t in texte)):
+            return False  # eine Überschrift nur „Einkünfte“, keine mit Namen: das eigene Konto (sonst Fehler + Diagnose)
         raise SchrittFehlt("Die Einkünfte dieses Eigentümers ließen sich nicht öffnen (Überschrift nennt "
                            "den Namen nicht)."
                            + self._diagnose_hinweis(seite, "Überschrift der Einkünfte nennt den gewählten Eigentümer nicht",
