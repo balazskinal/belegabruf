@@ -890,6 +890,7 @@ def test_browser_co_host_punkt_robust(tmp_path, falsches_airbnb, variante):
     falsches_airbnb.update(variante)
     quelle, umgebung_fuer, basis, abgeliefert, *_ = _browser_lauf(tmp_path)
     ergebnisse = quelle.co_host_holen(umgebung_fuer, basis)
+    assert [e.status for e in ergebnisse] == ["ok", "ok"], [e.abweichungen for e in ergebnisse]
     assert sum(len(v) for v in abgeliefert.values()) == 3
 
 
@@ -939,7 +940,6 @@ def test_browser_ueberschrift_andere_formen(tmp_path, falsches_airbnb, form):
     namen = [e.eigentuemer for e in ergebnisse]
     assert ERIKA in namen and JUERGEN in namen and EIGENES not in namen
     assert all(e.status == "ok" for e in ergebnisse), [(e.eigentuemer, e.abweichungen) for e in ergebnisse]
-    assert [e.status for e in ergebnisse] == ["ok", "ok"], [e.abweichungen for e in ergebnisse]
 
 
 def test_browser_fremder_name_in_ueberschrift_wird_abgelehnt(tmp_path, falsches_airbnb, monkeypatch, datenordner):
