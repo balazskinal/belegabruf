@@ -358,7 +358,8 @@ def _einkuenfte_html(echt: bool = False, werbung: bool = False, code_in_der_seit
                      konten: list[str] | None = None, leer: str = "", mehr_text: str = "Mehr anzeigen",
                      gesamt: bool = False, co_host_text: str | None = "Als Co-Gastgeber:in ansehen",
                      eingeklappt: bool = False, falscher_punkt: bool = False, punkt_tot: bool = False,
-                     kopf_form: str = "Einkünfte von {}") -> str:
+                     kopf_form: str = "Einkünfte von {}", keine_vorwahl: bool = False,
+                     kopf_eigen: str = "Einkünfte") -> str:
     """``echt``: Bauart wie am echten Konto gesehen — div[role=row] mit Knopf „Show details. …“, Datum ohne
     Jahr. ``werbung``: Hinweis-Dialog über allem. ``code_in_der_seite``: „Ausgezahlt“ zeigt die Code-Abfrage.
     ``konten``: Namen im Auswahlfenster (Platz 0 = eigenes Konto). ``leer``: „ohne_hinweis“ / „mit_hinweis“ =
@@ -380,7 +381,7 @@ def _einkuenfte_html(echt: bool = False, werbung: bool = False, code_in_der_seit
         '<a href="#">Anstehend</a><button id="ausgezahlt">Ausgezahlt</button><a href="#">Berichte</a>'
         + punkt + falsch + '<a href="#">Einstellungen und Dokumente</a><a href="#">Erika Musterfrau Profil 1.234,56 €</a></nav>')
     schalter = json.dumps({"tot": punkt_tot, "echt": echt, "werbung": werbung, "code": code_in_der_seite, "leer": leer,
-                           "mehr": mehr_text, "gesamt": gesamt, "kopf": kopf_form})
+                           "mehr": mehr_text, "gesamt": gesamt, "kopf": kopf_form, "keine": keine_vorwahl, "eigen": kopf_eigen})
     daten = json.dumps({n: [[k, d, a] for k, d, a, _ in zeilen] for n, zeilen in AUSZAHLUNGEN.items()})
     return """<html><body>
 <div id="banner"></div>""" + leiste + """
@@ -397,7 +398,7 @@ if (S.werbung) {
 }
 const platz = () => +(sessionStorage.getItem("platz") || 0);
 function kopf() {
-  document.getElementById("kopf").textContent = platz() === 0 ? "Einkünfte" : S.kopf.replace("{}", KONTEN[platz()]);
+  document.getElementById("kopf").textContent = platz() === 0 ? S.eigen : S.kopf.replace("{}", KONTEN[platz()]);
 }
 kopf();
 let alle = false;
@@ -450,7 +451,7 @@ if (menue) menue.onclick = () => { document.getElementById("leiste").style.displ
   let html = "<h2>View co-host earnings</h2><p>Choose a co-host to see their paid and upcoming earnings and "
     + "download reports.</p>";
   KONTEN.forEach((n, i) => html += "<label><img alt=''><span>" + n + "</span><input type=radio name=k value=" + i
-    + (i === platz() ? " checked" : "") + "></label>");
+    + (i === platz() && !S.keine ? " checked" : "") + "></label>");
   d.innerHTML = html + "<button id='anzeigen'>Einkünfte anzeigen</button>";
   document.body.append(d);
   d.querySelector("#anzeigen").onclick = () => {
@@ -511,7 +512,8 @@ def falsches_airbnb(monkeypatch):
                "code_in_der_seite": 0, "konten": None, "leer": "", "mehr_text": "Mehr anzeigen", "gesamt": False,
                "rechnung_code": 0, "buchung_code": 0, "co_host_text": "Als Co-Gastgeber:in ansehen",
                "eingeklappt": False, "umleitung_startseite": 0, "falscher_punkt": False,
-               "punkt_tot": False, "kopf_form": "Einkünfte von {}"}
+               "punkt_tot": False, "kopf_form": "Einkünfte von {}",
+               "keine_vorwahl": False, "kopf_eigen": "Einkünfte"}
     original = browser.profil_oeffnen
 
     def html(route, text):
@@ -535,7 +537,8 @@ def falsches_airbnb(monkeypatch):
             return html(route, _einkuenfte_html(zustand["echt"], zustand["werbung"], zustand["code_in_der_seite"] > 0,
                                                 zustand["konten"], zustand["leer"], zustand["mehr_text"],
                                                 zustand["gesamt"], zustand["co_host_text"], zustand["eingeklappt"],
-                                                zustand["falscher_punkt"], zustand["punkt_tot"], zustand["kopf_form"]))
+                                                zustand["falscher_punkt"], zustand["punkt_tot"], zustand["kopf_form"],
+                                                zustand["keine_vorwahl"], zustand["kopf_eigen"]))
         if pfad.startswith("/earnings/payouts/"):
             return html(route, _auszahlung_html(pfad.rsplit("/", 1)[-1]))
         if pfad.startswith("/hosting/reservations/details/") and zustand["buchung_code"]:
@@ -930,7 +933,9 @@ def test_browser_ueberschrift_andere_formen(tmp_path, falsches_airbnb, form):
     falsches_airbnb["kopf_form"] = form
     quelle, umgebung_fuer, basis, *_ = _browser_lauf(tmp_path)
     ergebnisse = quelle.co_host_holen(umgebung_fuer, basis)
-    assert [e.eigentuemer for e in ergebnisse] == [ERIKA, JUERGEN]
+    namen = [e.eigentuemer for e in ergebnisse]
+    assert ERIKA in namen and JUERGEN in namen and EIGENES not in namen
+    assert all(e.status == "ok" for e in ergebnisse), [(e.eigentuemer, e.abweichungen) for e in ergebnisse]
     assert [e.status for e in ergebnisse] == ["ok", "ok"], [e.abweichungen for e in ergebnisse]
 
 
@@ -968,3 +973,45 @@ def test_name_mit_schlusspunkt_wird_erkannt(name):
     # den Punkt ab, der Abgleich mit dem Namen aus dem Auswahlfenster scheitert dann.
     for form in ("Einkünfte von {}", "Einkünfte für {}", "Earnings for {}"):
         assert airbnb_co_host.gleicher_name(airbnb_co_host.name_aus_ueberschrift(form.format(name)), name), form
+
+
+def test_browser_eigenes_konto_ohne_vorwahl_nur_bei_blossem_wort(tmp_path, falsches_airbnb):
+    """Nicht vorgewähltes eigenes Konto mit der Überschrift „Einkünfte“ wird still übersprungen (wie bisher)."""
+    falsches_airbnb["keine_vorwahl"] = True
+    quelle, umgebung_fuer, basis, *_ = _browser_lauf(tmp_path)
+    ergebnisse = quelle.co_host_holen(umgebung_fuer, basis)
+    namen = [e.eigentuemer for e in ergebnisse]
+    assert ERIKA in namen and JUERGEN in namen and EIGENES not in namen
+    assert all(e.status == "ok" for e in ergebnisse), [(e.eigentuemer, e.abweichungen) for e in ergebnisse]
+
+
+@pytest.mark.parametrize("eigen", ["Einkünfte \u2013 Max Mustermann", "Einkünfte für Dezember"])
+def test_browser_unbekannte_form_ohne_vorwahl_ist_fehler_mit_diagnose(
+        tmp_path, falsches_airbnb, monkeypatch, datenordner, eigen):
+    """Ohne vorgewähltes eigenes Konto darf eine unbekannte Überschriftsform nicht still als „eigenes Konto“
+    gelten und auch nicht als fremder Eigentümer durchgehen: Fehler mit Diagnosedatei."""
+    falsches_airbnb.update(keine_vorwahl=True, kopf_eigen=eigen)
+    monkeypatch.setattr(airbnb_co_host, "WARTEN_MS", 4000)
+    quelle, umgebung_fuer, basis, abgeliefert, *_ = _browser_lauf(tmp_path)
+    ergebnisse = quelle.co_host_holen(umgebung_fuer, basis)
+    fehler = [e for e in ergebnisse if e.status == "unvollstaendig"]
+    assert fehler and "nicht öffnen" in fehler[0].abweichungen[0] and "diagnose-" in fehler[0].abweichungen[0]
+    assert not abgeliefert.get(EIGENES)
+    inhalt = "".join(d.read_text(encoding="utf-8")
+                     for d in (datenordner / "protokolle" / "airbnb" / "co-host").glob("diagnose-*.txt"))
+    assert "Gelesene Überschriften" in inhalt and "Max" not in inhalt and "Mustermann" not in inhalt
+
+
+def test_diagnose_ueberschrift_nur_ganze_woerter():
+    text = airbnb_co_host.diagnose_ueberschrift("Einkünfte für Anna An", ("Erika An",))
+    assert text.endswith("…") or text.endswith("X")
+    assert "Anna" not in text
+    assert airbnb_co_host.diagnose_ueberschrift("Einkünfte für Erika An", ("Erika An",)).endswith("X")
+
+
+def test_diagnose_dateien_gleicher_zeit_ueberschreiben_sich_nicht(datenordner, monkeypatch):
+    class Seite:
+        def evaluate(self, js):
+            return {}
+    pfade_ = {airbnb_co_host.diagnose_schreiben(Seite(), "t") for _ in range(5)}
+    assert len(pfade_) == 5 and None not in pfade_

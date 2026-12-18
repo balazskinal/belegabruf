@@ -86,6 +86,8 @@ RE_BETRAG = re.compile(r"^\s*-?(?:€\s?)?\d{1,3}(?:[.\s ]?\d{3})*(?:,\d{2})?\s?
 RE_UEBERSCHRIFT = re.compile(
     r"(?:Einkünfte|Einkuenfte|Einnahmen|Earnings)\s*:?\s+(?:von|für|fuer|of|for)\s+(.+)"
     r"|(.+?)['’‘`´]s\s+(?:earnings|Einkünfte|Einnahmen)", re.I)
+#: Überschrift aus dem bloßen Wort („Einkünfte“) — so zeigt sich das eigene Konto.
+RE_NUR_WORT = re.compile(r"\s*(?:Einkünfte|Einkuenfte|Einnahmen|Earnings)[\s:.,;!]*", re.I)
 RE_UEBERSCHRIFT_WORT = re.compile(r"Einkünfte|Einkuenfte|Einnahmen|Earnings", re.I)
 RE_BUCHUNGSCODE = re.compile(r"\b(HM[A-Z0-9]{8})\b")
 RE_INVOICE_LINK = re.compile(r"/invoice/([A-Za-z0-9_-]+)")
@@ -256,7 +258,7 @@ def name_aus_ueberschrift(text: str) -> str:
     m = RE_UEBERSCHRIFT.search(" ".join((text or "").split()))
     if not m:
         return ""
-    return (m.group(1) or m.group(2) or "").strip(" \t:.,;")
+    return (m.group(1) or m.group(2) or "").strip(" \t:,;")
 
 
 def gleicher_name(a: str, b: str) -> bool:
@@ -406,7 +408,7 @@ DIAGNOSE_WOERTER = frozenset(menuetext(w) for w in [
     "wechseln", "Reisemodus", "Einblicke", "Benachrichtigungen", "Abmelden", "Startseite", "Zur", "Startseite",
     "Gastgeber-Modus", "Erlebnisse", "Unterkünfte", "Dienstleistungen", "Inbox", "Überblick", "Übersicht",
     "Dashboard", "Insights", "Auswählen", "auswählen", "choose", "co-hosts", "co-gastgeber:innen",
-    "Co-Gastgeber:innen", "Gastgeber:innen", "für", "fuer", "for", "of", "Einnahmen", "'s", "’s", "‘s"
+    "Co-Gastgeber:innen", "Gastgeber:innen", "für", "fuer", "for", "of", "Einnahmen", "’s", "‘s"
 ])
 #: Pfadteile der Adresse, die im Klartext stehen dürfen.
 DIAGNOSE_PFADTEILE = frozenset({"earnings", "paid", "upcoming", "reports", "performance", "airlock",
@@ -480,7 +482,7 @@ def diagnose_ueberschrift(text: str, namen=()) -> str:
     text = " ".join((text or "").split())
     teile = sorted({t for n in namen for t in [n, *str(n).split()] if len(t) > 1}, key=len, reverse=True)
     if teile:
-        muster = re.compile("|".join(re.escape(t) for t in teile), re.I)
+        muster = re.compile(r"(?<!\w)(?:" + "|".join(re.escape(t) for t in teile) + r")(?!\w)", re.I)
         stuecke = muster.split(text)
     else:
         stuecke = [text]
@@ -534,7 +536,11 @@ def diagnose_schreiben(seite, grund: str, ueberschriften=None, namen=()):
         jetzt = datetime.now()
         ordner = pfade.datenordner() / "protokolle" / "airbnb" / "co-host"
         ordner.mkdir(parents=True, exist_ok=True)
-        datei = ordner / f"diagnose-{jetzt:%Y-%m-%d_%H%M%S}.txt"
+        datei = ordner / f"diagnose-{jetzt:%Y-%m-%d_%H%M%S}-{jetzt.microsecond:06d}.txt"
+        nummer = 1
+        while datei.exists():  # mehrere Eigentümer in derselben Mikrosekunde: nie überschreiben
+            nummer += 1
+            datei = ordner / f"diagnose-{jetzt:%Y-%m-%d_%H%M%S}-{jetzt.microsecond:06d}-{nummer}.txt"
         datei.write_text(diagnose_text(daten, grund, jetzt.isoformat(timespec="seconds"), ueberschriften, namen),
                          encoding="utf-8")
         return datei
@@ -897,8 +903,8 @@ class CoHostAbruf:
         if any(gleicher_name(name_aus_ueberschrift(t), name) for t in texte):
             return True
         self._pruefen(seite)
-        if self.eigene_position == -1 and texte and not any(name_aus_ueberschrift(t) for t in texte):
-            return False  # Einkünfte ohne Namen: das eigene Konto
+        if self.eigene_position == -1 and texte and all(RE_NUR_WORT.fullmatch(t or "") for t in texte):
+            return False  # nur das Wort „Einkünfte“, kein Name: das eigene Konto (jede andere Form: Fehler + Diagnose)
         raise SchrittFehlt("Die Einkünfte dieses Eigentümers ließen sich nicht öffnen (Überschrift nennt "
                            "den Namen nicht)."
                            + self._diagnose_hinweis(seite, "Überschrift der Einkünfte nennt den gewählten Eigentümer nicht",
