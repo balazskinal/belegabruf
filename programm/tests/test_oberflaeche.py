@@ -821,7 +821,8 @@ def test_haken_je_konto_im_reiter_belege_holen(server, tmp_path, monkeypatch):
         p.wait_for_selector("#version:not(:empty)")
         haken = p.locator("#konten input.holen-haken")
         assert haken.count() == 2 and haken.nth(0).get_attribute("aria-label") == "Airbnb (Privat): Belege holen"
-        assert p.locator("#kontenliste input[type=checkbox]").count() == 0  # in den Einstellungen entfällt er
+        # in den Einstellungen entfällt er (dort gibt es nur den Haken „als Co-Gastgeber“ bei Airbnb, ab 2.3.0)
+        assert p.locator("#kontenliste input[type=checkbox]:not(.co-host-haken)").count() == 0
         haken.nth(1).uncheck()
         p.wait_for_function("() => document.querySelector('#konten tr:nth-child(2)').classList.contains('aus')")
         assert [k.aktiv for k in einstellungen.laden().konten] == [True, False]  # sofort gespeichert
@@ -1146,6 +1147,34 @@ def test_zeitraum_je_konto_in_der_seite(seite, tmp_path):
     p.click("#reiter-einstellungen")
     assert p.locator("#kontenliste select[aria-label='Belege ab']").input_value() == "letzte-3-monate"
     assert "Belege ab 01." in p.inner_text("#konten")
+
+
+def test_co_host_haken_nur_bei_airbnb(seite, tmp_path):
+    """„Auch Rechnungen als Co-Gastgeber holen“: nur bei Airbnb, Vorgabe aus, nur „an“ steht in der Datei."""
+    p = seite
+    p.fill("#belegordner", str(tmp_path / "Belege"))
+    zeile = p.locator("#kontenliste .kontozeile").first
+    haken = zeile.locator("input.co-host-haken")
+    zeile.locator("select[aria-label='Anbieter']").select_option("airbnb")
+    assert haken.is_visible() and not haken.is_checked()
+    p.click("#speichern")
+    p.wait_for_selector("#gespeichert:not(.versteckt)")
+    assert "co_host =" not in pfade.einstellungsdatei().read_text(encoding="utf-8")
+    haken.check()
+    p.click("#speichern")
+    p.wait_for_selector("#gespeichert:not(.versteckt)")
+    assert einstellungen.laden().konten[0].optionen == {"co_host": True}
+    p.reload()
+    p.wait_for_selector("#version:not(:empty)")
+    p.click("#reiter-einstellungen")
+    haken = p.locator("#kontenliste input.co-host-haken").first
+    assert haken.is_checked()
+    haken.uncheck()
+    p.click("#speichern")
+    p.wait_for_selector("#gespeichert:not(.versteckt)")
+    assert einstellungen.laden().konten[0].optionen == {}
+    p.locator("#kontenliste select[aria-label='Anbieter']").first.select_option("skool")
+    assert p.locator("#kontenliste input.co-host-haken").first.is_hidden()
 
 
 # ── Mailanbieter-Auswahl ─────────────────────────────────────────────────────

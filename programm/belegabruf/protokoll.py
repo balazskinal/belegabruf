@@ -64,9 +64,12 @@ def protokolldatei(quelle: str, konto: str) -> Path:
 class Protokoll:
     """Protokoll eines Kontos. ``datei``-Angaben sind relativ zum Belegordner."""
 
-    def __init__(self, quelle: str, konto: str, belegordner: Path, datei: Path | None = None):
+    def __init__(self, quelle: str, konto: str, belegordner: Path, datei: Path | None = None,
+                 zusatz: str = ""):
         self.quelle = quelle
         self.konto = konto
+        # Für Lieferziele: steht mit im Betreff (Airbnb Co-Host: Name des Eigentümers). Nur im Speicher.
+        self.zusatz = zusatz
         self.belegordner = belegordner
         self.datei = datei or protokolldatei(quelle, konto)
         self._zeilen: dict[str, dict] = {}

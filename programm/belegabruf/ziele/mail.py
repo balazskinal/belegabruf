@@ -197,6 +197,9 @@ def nachricht(absender: str, empfaenger: str, sendung: Sendung) -> EmailMessage:
     betreff = f"Beleg {anbieter} {nummer}" + (f" vom {datum}" if datum else "")
     if sendung.gutschrift:
         betreff += " (Gutschrift)"
+    zusatz = einzeilig(sendung.zusatz)
+    if zusatz:
+        betreff += f" – Eigentümer {zusatz}"
     m = EmailMessage(policy=SMTP_REGELN)
     m["From"] = absender
     m["To"] = empfaenger
@@ -209,7 +212,8 @@ def nachricht(absender: str, empfaenger: str, sendung: Sendung) -> EmailMessage:
     m["Message-ID"] = f"<{kennung}.belegabruf@{domain}>"
     m.set_content(
         f"Im Anhang: {art} {nummer}" + (f" vom {datum}" if datum else "")
-        + f" von {anbieter}.\n\nAutomatisch verschickt von Belegabruf.\n"
+        + f" von {anbieter}" + (f" für Eigentümer {zusatz}" if zusatz else "")
+        + ".\n\nAutomatisch verschickt von Belegabruf.\n"
     )
     m.add_attachment(sendung.inhalt, maintype="application", subtype="pdf", filename=dateiname)
     return m

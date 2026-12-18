@@ -74,9 +74,15 @@ class Ergebnis:
     ab: str = ""
     uebersprungen: int = 0  # so viele Rechnungen lagen vor dem Zeitraum
     erstlauf_abgelegt: int = 0  # erster Lauf eines neuen Kontos: abgelegt, nicht verschickt
+    # Airbnb als Co-Gastgeber:in (2.3.0): Name des Eigentümers, wenn dieses Ergebnis zu ihm gehört …
+    eigentuemer: str = ""
+    # … und am Ergebnis des Kontos die Ergebnisse je Eigentümer (eins je Konto bleibt eins je Konto).
+    co_host: list[Ergebnis] = field(default_factory=list)
 
     def als_dict(self) -> dict:
-        return dict(self.__dict__)
+        daten = dict(self.__dict__)
+        daten["co_host"] = [e.als_dict() for e in self.co_host]
+        return daten
 
 
 @dataclass

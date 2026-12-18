@@ -145,7 +145,7 @@ class Steuerung:
             # name = interne Kennung (für Prüfen/Anmelden), titel = Name für Menschen (darf leer sein)
             konten.append({"quelle": k.quelle, "anzeige": quellen.anzeigename(k.quelle), "name": k.name,
                            "titel": k.anzeigetitel, "bezeichnung": k.anzeige, "aktiv": k.aktiv,
-                           "belege_ab": k.belege_ab,
+                           "belege_ab": k.belege_ab, "co_host": _co_host(k),
                            "ab_text": f"Belege ab {k.ab():%d.%m.%Y}" if k.ab() else "", "zustand": self.anmeldestand(k),
                            "geprueft": _zeitpunkt_text(geprueft) if geprueft else "",
                            "fehlende": fehlen})
@@ -496,9 +496,24 @@ def _konto_lesen(sammler: _Sammler, nr: int, eintrag: dict, alte: dict) -> Konto
         sammler.feld(f"konto-{nr}-ab", "Belege ab: Das Datum liegt in der Zukunft — dann würde nichts geholt.")
     # Ob ein Konto geholt wird, steuert der Haken im Reiter „Belege holen“ (sofort
     # gespeichert). Das Formular ändert das nicht: bisherige Konten behalten ihren Stand.
+    optionen = dict(bisher.optionen) if bisher else {}
+    if quelle == "airbnb":
+        # „Auch Rechnungen als Co-Gastgeber holen“: nur an steht in der Datei (aus = wie bisher).
+        if eintrag.get("co_host") is True:
+            optionen["co_host"] = True
+        else:
+            optionen.pop("co_host", None)
     return Konto(quelle=quelle, name=kennung, titel=titel, belege_ab=belege_ab,
                  aktiv=bisher.aktiv if bisher else eintrag.get("aktiv") is not False,
-                 optionen=dict(bisher.optionen) if bisher else {})
+                 optionen=optionen)
+
+
+def _co_host(konto: Konto) -> bool:
+    if konto.quelle != "airbnb":
+        return False
+    from belegabruf.quellen.airbnb import co_host_an
+
+    return co_host_an(konto)
 
 
 def _port_lesen(sammler: _Sammler, port_roh, mail_an: bool) -> int:

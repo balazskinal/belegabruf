@@ -68,6 +68,9 @@
   input.ab-datum { width: 112px; }
   input.holen-haken { width: 18px; height: 18px; }
   .kontozeile input[type=checkbox] { width: 18px; height: 18px; }
+  .kontozeile .co-host-zeile { grid-column: 1 / -1; justify-self: start; }
+  .kontozeile .co-host { margin-top: 0; font-size: 14px; }
+  .kontozeile .co-host-zeile.versteckt { display: none; }
   .ankreuzen { display: flex; gap: 8px; align-items: center; color: var(--text); font-size: 15px; margin-top: 12px; }
   .meldung { padding: 9px 12px; border-radius: 7px; margin: 10px 0 0; }
   .meldung.gut { background: var(--gut-grund); color: var(--gut); }
@@ -313,6 +316,9 @@ const INFO = {
   belege_ab: "Ältere Belege werden nicht geholt und nicht vermerkt – erweiterst du den Zeitraum später, kommen sie "
     + "beim nächsten Lauf. Ist der Versand per Mail an, werden diese nachgeholten Belege auch verschickt. "
     + "„Letzter Monat“ heißt ab dem 1. des Vormonats.",
+  co_host: "Für Co-Gastgeber:innen: Holt nach den eigenen Rechnungen auch die Mehrwertsteuerrechnungen der "
+    + "Eigentümer (Airbnb „Einkünfte“ → „Als Co-Gastgeber:in ansehen“), ab „Belege ab“. Ablage je Eigentümer in "
+    + "airbnb/Co-Host/<Name>. Fragt Airbnb nach einem Code, öffnet sich ein Fenster zum Eingeben.",
 };
 let infoNummer = 0;
 
@@ -493,6 +499,16 @@ function kontozeile(k) {
   });
   const zeitraum = element("div", undefined, "zeitraum");
   zeitraum.append(infobox(ab, INFO.belege_ab, false), datum);
+  // Nur Airbnb: auch die Rechnungen der Eigentümer holen (Co-Gastgeber:in)
+  const coHost = element("label", undefined, "ankreuzen co-host");
+  const coHostHaken = element("input"); coHostHaken.type = "checkbox"; coHostHaken.checked = !!k.co_host;
+  coHostHaken.className = "co-host-haken";
+  coHost.append(coHostHaken, " Auch Rechnungen als Co-Gastgeber holen");
+  const coHostZeile = infobox(coHost, INFO.co_host);
+  coHostZeile.classList.add("co-host-zeile");
+  const coHostZeigen = () => coHostZeile.classList.toggle("versteckt", wahl.value !== "airbnb");
+  wahl.addEventListener("change", coHostZeigen);
+  coHostZeigen();
   // Anmelden je Konto (erst, wenn es gespeichert ist): Status und eigener Anmeldefenster-Knopf.
   const anmeldung = element("div", undefined, "anmeldung");
   zeile.schluessel = k.name ? k.quelle + "/" + k.name : null;
@@ -506,10 +522,11 @@ function kontozeile(k) {
   });
   zeile.anmeldeKnopf = anmelden;
   anmeldung.append(zeile.statusZelle, anmelden);
-  zeile.append(wahl, name, zeitraum, anmeldung, weg);
+  zeile.append(wahl, name, zeitraum, anmeldung, weg, coHostZeile);
   // kennung: woran Anmeldung und Protokoll hängen — bleibt beim Umbenennen gleich.
   zeile.lesen = () => ({ quelle: wahl.value, name: name.value,
                          belege_ab: ab.value === "datum" ? datum.value.trim() : ab.value,
+                         co_host: wahl.value === "airbnb" && coHostHaken.checked,
                          kennung: wahl.value === k.quelle ? (k.name || null) : null });
   zeile.anbieter = () => wahl.value;
   zeile.anbieterfeld = wahl;
