@@ -95,6 +95,33 @@ def test_bestaetigung_erkannt(url, text, erwartet):
     assert airbnb_co_host.bestaetigung_erkannt(url, text) is erwartet
 
 
+@pytest.mark.parametrize("text", [
+    "Einkünfte für Erika Musterfrau", "Einkünfte von Erika Musterfrau", "Einnahmen von Erika Musterfrau",
+    "Einnahmen für Erika Musterfrau", "Earnings of Erika Musterfrau", "Earnings for Erika Musterfrau",
+    "Erika Musterfrau's earnings", "Erika Musterfrau\u2019s earnings", "Erika Musterfrau\u2018s earnings",
+    "Einkünfte:  für  Erika   Musterfrau", "EINKÜNFTE FÜR Erika Musterfrau",
+])
+def test_name_aus_ueberschrift_formen(text):
+    assert airbnb_co_host.gleicher_name(airbnb_co_host.name_aus_ueberschrift(text), ERIKA)
+
+
+@pytest.mark.parametrize("text", ["Einkünfte", "Einkünfte – Erika Musterfrau", "Earnings", ""])
+def test_name_aus_ueberschrift_ohne_erkennbaren_namen(text):
+    assert airbnb_co_host.name_aus_ueberschrift(text) == ""
+
+
+def test_fremder_name_in_ueberschrift_wird_abgelehnt():
+    name = airbnb_co_host.name_aus_ueberschrift("Einkünfte für Anna Fremdkonto")
+    assert not airbnb_co_host.gleicher_name(name, ERIKA)
+
+
+def test_diagnose_ueberschrift_maskiert_namen():
+    text = airbnb_co_host.diagnose_ueberschrift("Einkünfte für Erika Musterfrau", (ERIKA,))
+    assert text == "einkünfte für X" and "Erika" not in text
+    fremd = airbnb_co_host.diagnose_ueberschrift("Einkünfte für Anna Fremdkonto", (ERIKA,))
+    assert "Anna" not in fremd and "Fremdkonto" not in fremd
+
+
 def test_name_aus_ueberschrift():
     assert airbnb_co_host.name_aus_ueberschrift("Einkünfte von Erika Musterfrau") == ERIKA
     assert airbnb_co_host.name_aus_ueberschrift("Erika Musterfrau's earnings") == ERIKA
@@ -330,13 +357,15 @@ RECHNUNGSDATUM = {"HMTESTE003": "2025-12-30", "HMTESTE000": "2025-02-01"}  # Rec
 def _einkuenfte_html(echt: bool = False, werbung: bool = False, code_in_der_seite: bool = False,
                      konten: list[str] | None = None, leer: str = "", mehr_text: str = "Mehr anzeigen",
                      gesamt: bool = False, co_host_text: str | None = "Als Co-Gastgeber:in ansehen",
-                     eingeklappt: bool = False, falscher_punkt: bool = False, punkt_tot: bool = False) -> str:
+                     eingeklappt: bool = False, falscher_punkt: bool = False, punkt_tot: bool = False,
+                     kopf_form: str = "Einkünfte von {}") -> str:
     """``echt``: Bauart wie am echten Konto gesehen — div[role=row] mit Knopf „Show details. …“, Datum ohne
     Jahr. ``werbung``: Hinweis-Dialog über allem. ``code_in_der_seite``: „Ausgezahlt“ zeigt die Code-Abfrage.
     ``konten``: Namen im Auswahlfenster (Platz 0 = eigenes Konto). ``leer``: „ohne_hinweis“ / „mit_hinweis“ =
     „Ausgezahlt“ ohne Zeilen. ``mehr_text``: Beschriftung des Nachlade-Knopfs. ``gesamt``: „x von y Auszahlungen“.
     ``co_host_text``: Beschriftung des Menüpunkts (None = fehlt; sonst wie die echte linke Leiste gebaut).
-    ``eingeklappt``: Leiste erst nach Klick auf „Menü“ sichtbar."""
+    ``eingeklappt``: Leiste erst nach Klick auf „Menü“ sichtbar. ``kopf_form``: Überschrift eines Eigentümers
+    ({} = sein Name)."""
     falsch = ('<a href="/co-hosting/find">Co-Gastgeber:in finden</a><a href="/co-hosting/network">'
               'Co-Host-Netzwerk</a>') if falscher_punkt else ""
     if co_host_text is None:
@@ -351,7 +380,7 @@ def _einkuenfte_html(echt: bool = False, werbung: bool = False, code_in_der_seit
         '<a href="#">Anstehend</a><button id="ausgezahlt">Ausgezahlt</button><a href="#">Berichte</a>'
         + punkt + falsch + '<a href="#">Einstellungen und Dokumente</a><a href="#">Erika Musterfrau Profil 1.234,56 €</a></nav>')
     schalter = json.dumps({"tot": punkt_tot, "echt": echt, "werbung": werbung, "code": code_in_der_seite, "leer": leer,
-                           "mehr": mehr_text, "gesamt": gesamt})
+                           "mehr": mehr_text, "gesamt": gesamt, "kopf": kopf_form})
     daten = json.dumps({n: [[k, d, a] for k, d, a, _ in zeilen] for n, zeilen in AUSZAHLUNGEN.items()})
     return """<html><body>
 <div id="banner"></div>""" + leiste + """
@@ -368,7 +397,7 @@ if (S.werbung) {
 }
 const platz = () => +(sessionStorage.getItem("platz") || 0);
 function kopf() {
-  document.getElementById("kopf").textContent = platz() === 0 ? "Einkünfte" : "Einkünfte von " + KONTEN[platz()];
+  document.getElementById("kopf").textContent = platz() === 0 ? "Einkünfte" : S.kopf.replace("{}", KONTEN[platz()]);
 }
 kopf();
 let alle = false;
@@ -482,7 +511,7 @@ def falsches_airbnb(monkeypatch):
                "code_in_der_seite": 0, "konten": None, "leer": "", "mehr_text": "Mehr anzeigen", "gesamt": False,
                "rechnung_code": 0, "buchung_code": 0, "co_host_text": "Als Co-Gastgeber:in ansehen",
                "eingeklappt": False, "umleitung_startseite": 0, "falscher_punkt": False,
-               "punkt_tot": False}
+               "punkt_tot": False, "kopf_form": "Einkünfte von {}"}
     original = browser.profil_oeffnen
 
     def html(route, text):
@@ -506,7 +535,7 @@ def falsches_airbnb(monkeypatch):
             return html(route, _einkuenfte_html(zustand["echt"], zustand["werbung"], zustand["code_in_der_seite"] > 0,
                                                 zustand["konten"], zustand["leer"], zustand["mehr_text"],
                                                 zustand["gesamt"], zustand["co_host_text"], zustand["eingeklappt"],
-                                                zustand["falscher_punkt"], zustand["punkt_tot"]))
+                                                zustand["falscher_punkt"], zustand["punkt_tot"], zustand["kopf_form"]))
         if pfad.startswith("/earnings/payouts/"):
             return html(route, _auszahlung_html(pfad.rsplit("/", 1)[-1]))
         if pfad.startswith("/hosting/reservations/details/") and zustand["buchung_code"]:
@@ -894,3 +923,40 @@ def test_browser_breite_suche_ohne_auswahlfenster_diagnose(tmp_path, falsches_ai
     assert erg.status == "unvollstaendig"
     assert "nicht geöffnet" in erg.abweichungen[0] and "diagnose-" in erg.abweichungen[0]
     assert list((datenordner / "protokolle" / "airbnb" / "co-host").glob("diagnose-*.txt"))
+
+
+@pytest.mark.parametrize("form", ["Einkünfte für {}", "Einnahmen von {}", "Earnings for {}", "{}\u2019s earnings"])
+def test_browser_ueberschrift_andere_formen(tmp_path, falsches_airbnb, form):
+    falsches_airbnb["kopf_form"] = form
+    quelle, umgebung_fuer, basis, *_ = _browser_lauf(tmp_path)
+    ergebnisse = quelle.co_host_holen(umgebung_fuer, basis)
+    assert [e.eigentuemer for e in ergebnisse] == [ERIKA, JUERGEN]
+    assert [e.status for e in ergebnisse] == ["ok", "ok"], [e.abweichungen for e in ergebnisse]
+
+
+def test_browser_fremder_name_in_ueberschrift_wird_abgelehnt(tmp_path, falsches_airbnb, monkeypatch, datenordner):
+    falsches_airbnb["kopf_form"] = "Einkünfte für Anna Fremdkonto"
+    monkeypatch.setattr(airbnb_co_host, "WARTEN_MS", 4000)
+    quelle, umgebung_fuer, basis, abgeliefert, *_ = _browser_lauf(tmp_path)
+    ergebnisse = quelle.co_host_holen(umgebung_fuer, basis)
+    assert ergebnisse and all(e.status == "unvollstaendig" for e in ergebnisse)
+    assert not any(abgeliefert.values())
+    assert all("nicht öffnen" in e.abweichungen[0] for e in ergebnisse)
+
+
+def test_browser_ueberschrift_unlesbar_schreibt_diagnose(tmp_path, falsches_airbnb, monkeypatch, datenordner):
+    falsches_airbnb["kopf_form"] = "Einkünfte – {}"
+    monkeypatch.setattr(airbnb_co_host, "WARTEN_MS", 4000)
+    quelle, umgebung_fuer, basis, *_ = _browser_lauf(tmp_path)
+    ergebnisse = quelle.co_host_holen(umgebung_fuer, basis)
+    assert ergebnisse and all(e.status == "unvollstaendig" for e in ergebnisse)
+    meldung = ergebnisse[0].abweichungen[0]
+    assert "nicht öffnen" in meldung and "bitte diese Datei mitschicken" in meldung
+    dateien = sorted((datenordner / "protokolle" / "airbnb" / "co-host").glob("diagnose-*.txt"))
+    (datei,) = [d for d in dateien if d.name in meldung]
+    assert "protokolle/airbnb/co-host/" in meldung
+    assert str(datenordner) not in meldung and str(Path.home()) not in meldung
+    inhalt = "".join(d.read_text(encoding="utf-8") for d in dateien)
+    assert "Gelesene Überschriften" in inhalt and "„einkünfte … X“" in datei.read_text(encoding="utf-8")
+    for echt in ("Erika", "Musterfrau", "Jürgen", "Beispiel", "Mustermann"):
+        assert echt not in inhalt

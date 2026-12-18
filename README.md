@@ -490,6 +490,10 @@ Ein automatisches Selbst-Update gibt es bewusst nicht.
   (`airbnb/Co-Host/<Eigentümer>/…`), mit dem Namen im Dateinamen und im Mail-Betreff. Fragt Airbnb nach
   einem Code, öffnet sich das Fenster und Belegabruf wartet bis zu 5 Minuten. Die Zusammenfassung zeigt
   jeden Eigentümer einzeln. Details im Abschnitt [Co-Hosting](#co-hosting--fremde-unterkünfte).
+  Die Überschrift eines Eigentümers wird in mehreren Formen erkannt („Einkünfte von/für …“, „Einnahmen
+  von/für …“, „Earnings of/for …“, „… ’s earnings“); der Name muss weiterhin genau der gewählte Eigentümer
+  sein. Lässt sich die Überschrift nicht zuordnen, schreibt Belegabruf wie beim fehlenden Menüpunkt eine
+  Diagnosedatei (`protokolle/airbnb/co-host/diagnose-<Datum>.txt`, Name als „X“) und nennt ihren Pfad.
 - **2.2.3** — **Booking.com: Co-Hosting mit einzelnen Unterkünften ohne Finanzrecht.** Fehlt dem Konto bei
   einer Unterkunft das Recht „Finance“, bricht der Abruf nicht mehr für das ganze Konto ab: Die übrigen
   Unterkünfte werden geholt, das Konto steht auf „unvollständig“ mit einem Hinweis zu genau dieser

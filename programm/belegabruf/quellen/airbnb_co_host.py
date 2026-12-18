@@ -82,7 +82,11 @@ RE_GESAMT = re.compile(r"(\d+)\s+(?:von|of)\s+(\d+)\s+(?:Auszahlung|payout)", re
 RE_DETAILS = re.compile(r"^\s*(?:Details(?:\s+anzeigen)?|View\s+details|Show\s+details)\s*$", re.I)
 RE_MWST = re.compile(r"Mehrwertsteuerrechnung|MwSt\.?-?Rechnung|VAT\s+invoice", re.I)
 RE_BETRAG = re.compile(r"^\s*-?(?:€\s?)?\d{1,3}(?:[.\s ]?\d{3})*(?:,\d{2})?\s?€?\s*$|^\s*-?€\s?\d[\d,.]*\s*$")
-RE_UEBERSCHRIFT = re.compile(r"(?:Einkünfte|Earnings)\s+(?:von|of|for)\s+(.+)|(.+?)['’]s\s+earnings", re.I)
+#: „Einkünfte von/für X“, „Einnahmen von/für X“, „Earnings of/for X“, „X's earnings“ (auch typografische Apostrophe).
+RE_UEBERSCHRIFT = re.compile(
+    r"(?:Einkünfte|Einkuenfte|Einnahmen|Earnings)\s*:?\s+(?:von|für|fuer|of|for)\s+(.+)"
+    r"|(.+?)['’‘`´]s\s+(?:earnings|Einkünfte|Einnahmen)", re.I)
+RE_UEBERSCHRIFT_WORT = re.compile(r"Einkünfte|Einkuenfte|Einnahmen|Earnings", re.I)
 RE_BUCHUNGSCODE = re.compile(r"\b(HM[A-Z0-9]{8})\b")
 RE_INVOICE_LINK = re.compile(r"/invoice/([A-Za-z0-9_-]+)")
 RE_ANZAHL = re.compile(r"(?<![\d.,])(\d{1,3})(?![\d.,])")
@@ -252,7 +256,7 @@ def name_aus_ueberschrift(text: str) -> str:
     m = RE_UEBERSCHRIFT.search(" ".join((text or "").split()))
     if not m:
         return ""
-    return (m.group(1) or m.group(2) or "").strip()
+    return (m.group(1) or m.group(2) or "").strip(" \t:.,;")
 
 
 def gleicher_name(a: str, b: str) -> bool:
@@ -402,7 +406,7 @@ DIAGNOSE_WOERTER = frozenset(menuetext(w) for w in [
     "wechseln", "Reisemodus", "Einblicke", "Benachrichtigungen", "Abmelden", "Startseite", "Zur", "Startseite",
     "Gastgeber-Modus", "Erlebnisse", "Unterkünfte", "Dienstleistungen", "Inbox", "Überblick", "Übersicht",
     "Dashboard", "Insights", "Auswählen", "auswählen", "choose", "co-hosts", "co-gastgeber:innen",
-    "Co-Gastgeber:innen", "Gastgeber:innen"
+    "Co-Gastgeber:innen", "Gastgeber:innen", "für", "fuer", "for", "of", "Einnahmen", "'s", "’s", "‘s"
 ])
 #: Pfadteile der Adresse, die im Klartext stehen dürfen.
 DIAGNOSE_PFADTEILE = frozenset({"earnings", "paid", "upcoming", "reports", "performance", "airlock",
@@ -470,7 +474,20 @@ def _diagnose_pfad(pfad: str) -> str:
     return "/" + "/".join(teile)
 
 
-def diagnose_text(daten: dict, grund: str, zeitpunkt: str = "") -> str:
+def diagnose_ueberschrift(text: str, namen=()) -> str:
+    """Eine gelesene Überschrift für die Diagnose: der Name des Eigentümers (auch Teile davon) wird zu „X“,
+    alle anderen Wörter laufen durch ``diagnose_maskieren`` (Fremdnamen werden „…“)."""
+    text = " ".join((text or "").split())
+    teile = sorted({t for n in namen for t in [n, *str(n).split()] if len(t) > 1}, key=len, reverse=True)
+    if teile:
+        muster = re.compile("|".join(re.escape(t) for t in teile), re.I)
+        stuecke = muster.split(text)
+    else:
+        stuecke = [text]
+    return " X ".join(diagnose_maskieren(st) for st in stuecke).strip()
+
+
+def diagnose_text(daten: dict, grund: str, zeitpunkt: str = "", ueberschriften=None, namen=()) -> str:
     """Die Diagnose als Text (rein, ohne Browser — getestet)."""
     zeilen = [
         f"Belegabruf {__version__} — Diagnose Airbnb Co-Host",
@@ -502,10 +519,13 @@ def diagnose_text(daten: dict, grund: str, zeitpunkt: str = "") -> str:
         if zeile not in gesehen:
             gesehen.add(zeile)
             zeilen.append(zeile)
+    if ueberschriften is not None:
+        zeilen += ["", "Gelesene Überschriften der Einkünfte-Seite (Name des Eigentümers = X):"]
+        zeilen += [f"  „{diagnose_ueberschrift(t, namen)}“" for t in ueberschriften] or ["  (keine gefunden)"]
     return "\n".join(zeilen) + "\n"
 
 
-def diagnose_schreiben(seite, grund: str):
+def diagnose_schreiben(seite, grund: str, ueberschriften=None, namen=()):
     """Schreibt die Diagnose in den Protokollordner und gibt den Pfad zurück (None, wenn es nicht geht)."""
     from datetime import datetime
 
@@ -515,7 +535,8 @@ def diagnose_schreiben(seite, grund: str):
         ordner = pfade.datenordner() / "protokolle" / "airbnb" / "co-host"
         ordner.mkdir(parents=True, exist_ok=True)
         datei = ordner / f"diagnose-{jetzt:%Y-%m-%d_%H%M%S}.txt"
-        datei.write_text(diagnose_text(daten, grund, jetzt.isoformat(timespec="seconds")), encoding="utf-8")
+        datei.write_text(diagnose_text(daten, grund, jetzt.isoformat(timespec="seconds"), ueberschriften, namen),
+                         encoding="utf-8")
         return datei
     except Exception:  # noqa: BLE001 - die Diagnose darf den Lauf nie aufhalten
         return None
@@ -754,10 +775,10 @@ class CoHostAbruf:
                            + self._diagnose_hinweis(seite, "Menüpunkt „Als Co-Gastgeber:in ansehen“ nicht gefunden"))
 
     @staticmethod
-    def _diagnose_hinweis(seite, grund: str) -> str:
+    def _diagnose_hinweis(seite, grund: str, ueberschriften=None, namen=()) -> str:
         """Schreibt die Diagnose und gibt den Satz für die Zusammenfassung zurück. Der Pfad steht relativ zum
         Datenordner — ein absoluter Pfad könnte den Benutzernamen enthalten (z. B. umgeleitetes %APPDATA%)."""
-        datei = diagnose_schreiben(seite, grund)
+        datei = diagnose_schreiben(seite, grund, ueberschriften, namen)
         if datei is None:
             return ""
         try:
@@ -866,7 +887,7 @@ class CoHostAbruf:
             self._pruefen(seite)
             raise SchrittFehlt("Knopf „Einkünfte anzeigen“ im Auswahlfenster nicht gefunden.") from None
         # Die Überschrift muss den Namen nennen — sonst wären es die Einkünfte eines anderen Kontos.
-        ueberschrift = seite.locator("h1, h2").filter(has_text=re.compile(r"Einkünfte|Earnings", re.I))
+        ueberschrift = seite.locator("h1, h2").filter(has_text=RE_UEBERSCHRIFT_WORT)
         try:
             ueberschrift.first.wait_for(timeout=WARTEN_MS)
             _ruhe(seite, 1500)
@@ -879,7 +900,9 @@ class CoHostAbruf:
         if self.eigene_position == -1 and texte and not any(name_aus_ueberschrift(t) for t in texte):
             return False  # Einkünfte ohne Namen: das eigene Konto
         raise SchrittFehlt("Die Einkünfte dieses Eigentümers ließen sich nicht öffnen (Überschrift nennt "
-                           "den Namen nicht).")
+                           "den Namen nicht)."
+                           + self._diagnose_hinweis(seite, "Überschrift der Einkünfte nennt den gewählten Eigentümer nicht",
+                                                    texte, (name, stand.roh)))
 
     def _ausgezahlt_oeffnen(self, seite, name: str) -> list[Auszahlung]:
         """„Ausgezahlt“ öffnen und die Zeilen lesen — bis vor „Belege ab“ (ältere zählen nicht)."""
